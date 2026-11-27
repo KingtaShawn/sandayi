@@ -4349,7 +4349,10 @@ const FEAT_THROW_DEFENSE = envFlag('AI_THROW_DEFENSE') !== '0';
 // S1 庄家主单领出强度惩罚（前段领大牌单主=送控制，主单赢墩率仅 36.8%）；
 // S2 庄家主对领出优先级提升（79.2% 赢墩率，是主单的 2.15 倍）；
 // S4 AI 竞价 100/110 档门槛收紧（AI 庄叫 100 实际胜率 27.8%，估价在 100 档高估）；
-// S5 庄领主墩闲家跟分惩罚（庄领主墩闲家跟分是攻方第一大泄漏，场均 34.9 分）。
+// S5 庄领主墩闲家跟分惩罚（庄领主墩闲家跟分是攻方第一大泄漏，场均 34.9 分）；
+// S6 带对副甩的「无主对保护」加成（用户 2026-11-27 指出+牌谱实证：将吃带对
+//    甩牌须结构对应——庄家无主对则对子槽压不住、整墩必失；真人 KKQQ 类带对
+//    甩在庄家无主对时 100% 收墩，纯单张甩则被两张小主廉价将吃）。
 // [S3 负结果存档] 将吃赢墩后继续领主加成：真人牌路直觉（427 次将吃仅 107 次连赢）
 // 在 AI 基准中实测 d-new 40.0%（-7.8pp vs base 47.8%），单关回退后恢复 48.3%——
 // AI 庄将吃后的手牌结构与真人不同（rollout 视角），机械续领主送出领出权，已整体移除。
@@ -4357,6 +4360,7 @@ const FEAT_S1 = envFlag('AI_S1') !== '0';
 const FEAT_S2 = envFlag('AI_S2') !== '0';
 const FEAT_S4 = envFlag('AI_S4') !== '0';
 const FEAT_S5 = envFlag('AI_S5') !== '0';
+const FEAT_S6 = envFlag('AI_S6') !== '0';
 const TEAM_FOLLOW_SAMPLES = 24;
 const EARLY_PLAN_SAMPLES = 6;
 const EARLY_PLAN_EVENT_CAP = 220;
@@ -5275,6 +5279,8 @@ class GreedyStrategy {
       // 领分仍罚——被将吃等于白送庄家分。
       // 已无分且庄家能垫其他分门时撤去逼主加成；能杀不等于愿意杀。
       if (!combo.isTrump && ctx.sdy.voids && ctx.sdy.voids.dealer.has(combo.suit)
+          && (!FEAT_S6 || !['throw'].includes(combo.type)
+            || !this._protectedThrow(combo, ctx))
           && (!FEAT_POINT_PLAN || this._dealerCanRuff(combo, ctx))) {
         score += (freeDiscard ? 0 : 6) - pointsOf(cards_, cfg) * 1.5;
       }
@@ -5295,6 +5301,20 @@ class GreedyStrategy {
         const unseenSuit = list ? list.reduce((s, e) => s + e.unseen, 0) : 0;
         const risk = Math.max(0, Math.min(1, 1 - unseenSuit / (3 * combo.n)));
         score -= ptsT * 1.5 * risk;
+      }
+      // S6（2026-11-27 用户指正+牌谱实证）：带对副甩的「无主对保护」。引擎
+      // isEffectiveTrumpFollow 规定将吃甩牌须结构对应——对子槽要用主对压，庄家
+      // 没有主对就压不住（单王/大主散张不能毙对子）。庄家已示缺门+公开证据
+      // 表明其主对不足本甩的对子数（trumpPairThreats 或 _dealerCanRuff 上界）
+      // → 带对甩牌的「领分仍罚」与 R2 将吃风险都应撤销，反而按对子数加成：
+      // 牌谱里 ♠KKQQ/♥6644 类带对甩在庄家无主对时 100% 收墩（庄家垫大牌都
+      // 没用），纯单张甩则被两张小主廉价将吃全灭——带对是闲家甩牌的护甲。
+      if (FEAT_S6 && combo.type === 'throw' && !combo.isTrump && combo.units.length
+          && ctx.sdy.voids && ctx.sdy.voids.dealer.has(combo.suit)) {
+        const pairs = combo.units.reduce((n, u) => n + (u.type === 'single' ? 0 : u.cards.length / 2), 0);
+        if (pairs > 0 && !this._dealerCanRuff(combo, ctx)) {
+          score += pointsOf(cards_, cfg) * 1.5 + pairs * 6 + (combo.n >= 3 ? 4 : 0);
+        }
       }
     }
 
@@ -5333,8 +5353,10 @@ class GreedyStrategy {
       if (isDealerTeam && combo.type === 'single') {
         score += (14 - this._maxStrength(cards_, ti)) / 14 * 5;
       }
-      // 分牌不领出（送分风险）
-      score -= pointsOf(cards_, cfg) / 2;
+      // 分牌不领出（送分风险）；S6 保护成立的带对甩牌例外（不受将吃威胁）
+      if (!(FEAT_S6 && !isDealerTeam && ctx && this._protectedThrow(combo, ctx))) {
+        score -= pointsOf(cards_, cfg) / 2;
+      }
     }
     if (ctx && !ctx.sdy.isDealer && FEAT_POINT_PLAN) {
       score += this._attackerLeadPlan(state, playerIdx, cards_, combo, ctx);
@@ -5624,6 +5646,17 @@ class GreedyStrategy {
     return tr.pairs.max >= pairsNeeded;
   }
 
+  /**
+   * S6：本甩牌是否受「无主对保护」——含对子、庄家已示缺门、且庄家主对
+   * 上界不足以覆盖甩牌对子数（isEffectiveTrumpFollow 的结构对应要求对子槽
+   * 必须主对压）。满足时庄家唯一将吃通道被规则封死，整墩攻方必收。
+   */
+  _protectedThrow(combo, ctx) {
+    if (!combo.units || !combo.units.length) return false;
+    const pairs = combo.units.reduce((n, u) => n + (u.type === 'single' ? 0 : u.cards.length / 2), 0);
+    return pairs > 0 && !this._dealerCanRuff(combo, ctx);
+  }
+
   /** 保守判断庄家是否仍可能压住单张/对子；甩牌等复杂结构不作额外锁墩承诺。 */
   _dealerCanBeat(combo, ctx) {
     if (!ctx.knowledge || !['single', 'pair'].includes(combo.type)) return true;
@@ -5644,9 +5677,16 @@ class GreedyStrategy {
   }
 
   _attackerLeadPlan(state, playerIdx, cards_, combo, ctx) {
-    if (!ctx.knowledge || combo.isTrump || !['single', 'pair'].includes(combo.type)) return 0;
-    const dom = ctx.knowledge.domains.get(combo.suit);
+    if (!ctx.knowledge || combo.isTrump) return 0;
     const pts = pointsOf(cards_, state.config);
+    // S6：受无主对保护的带对甩牌（庄家缺门+主对不足）整墩攻方必收，
+    // 与「确认庄家压不住的单/对」同属安全跑分通道。
+    if (FEAT_S6 && combo.type === 'throw' && this._protectedThrow(combo, ctx)) {
+      const dom = ctx.knowledge.domains.get(combo.suit);
+      return pts * 1.25 + (dom.remainingPoints > 0 ? 3 : 0);
+    }
+    if (!['single', 'pair'].includes(combo.type)) return 0;
+    const dom = ctx.knowledge.domains.get(combo.suit);
     if (!this._dealerCanBeat(combo, ctx)) {
       // 确认主牌/主对不足时及时跑分；未见分含未知底牌，不能当作队友必有分。
       return pts * 1.25 + (dom.remainingPoints > 0 ? 3 : 0);

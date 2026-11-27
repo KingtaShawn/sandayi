@@ -178,3 +178,13 @@
 - 庄胜率 67.4% 与 `ai-bench` 全 AI 桌基准（~51-59%）不可直接对比：真人庄占了 76% 样本且真人明显强于 AI 庄。
 - 若要把第五节的 6 个修改点落地，须走项目铁律：`node tools/ai-bench.js 400` 同种子 A/B + `node tests/run-tests.js` 全量回归，逐项消融归因，方向必须靠基准定（见 `docs/AI-LONG-TERM-UPGRADE.md` §2 的历史负结果——尤其「让牌/省牌类直觉」在 1v3 形态下多次实测为负）。
 - 复现：`node analysis/parse-replays.js && node analysis/stats-basic.js && node analysis/stats-tricks.js && node analysis/stats-deep.js && node analysis/stats-attack.js && node analysis/stats-sequences.js && node analysis/stats-final.js`
+
+---
+
+## 七、落地后记（2026-11-27 更新）
+
+差距清单 6 条已按铁律逐项落地验证（详见 `AI-LONG-TERM-UPGRADE.md`「真人牌谱驱动的出牌策略推导」节）：
+
+- S1（主单强度惩罚）、S2（主对优先级 +9）、S4（竞价 100/110 门槛收紧）、S5（庄领主墩跟分罚 1.5×）保留，400 局基准与 base 持平。
+- **S3（将吃后续领主加成）负结果回退**：真人直觉在 AI 基准实测 -8.3pp——真人牌路的「正确做法」不能直接迁移给 AI，须过基准判定。
+- 补充 **S6 带对副甩的「无主对保护」**（用户指正）：`isEffectiveTrumpFollow` 要求将吃带对甩牌必须主对结构对应——庄家已示缺门且公开无主对（或主对上界不足）时，带对甩牌无法被将吃，整墩攻方必收（牌谱 ♠KKQQ 45 分等案例 100% 收墩；纯单张甩被小主廉价将吃全灭）。AI 原先对带对甩与纯单张甩同等罚 `分值×1.5`，未利用该公开信息；现已加 `_protectedThrow` 判定：受保护甩牌豁免领分罚并获得 `+对子数×6` 加成与安全跑分通道。配套 4 项回归用例（引擎事实/评分对比/加成/防误判）。
