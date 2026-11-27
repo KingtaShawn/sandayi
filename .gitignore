@@ -32,3 +32,12 @@ h5/dist/
 
 # ai-bench/ai-elo 基线策略快照（git show 2a9c125:miniprogram/ai/strategy-greedy.js 可再生）
 miniprogram/ai/.baseline-strategy.js
+
+# 真人牌谱分析工作区（5.4MB 云端原始数据 + 中间产物，可再生：见 analysis/parse-replays.js）
+replay-data/
+analysis/rounds.json
+analysis/complete-rounds.json
+analysis/bury-stats.json
+
+# 消融对照用的 HEAD 基线 worktree（git worktree 可再生）
+.head-baseline/

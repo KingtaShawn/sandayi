@@ -121,6 +121,18 @@ const FEAT_BOTTOM_BELIEF = envFlag('AI_BOTTOM_BELIEF') !== '0';
 const FEAT_LONG_PLAN = envFlag('AI_LONG_PLAN') !== '0';
 const FEAT_JOKER_RESERVE = envFlag('AI_JOKER_RESERVE') !== '0';
 const FEAT_THROW_DEFENSE = envFlag('AI_THROW_DEFENSE') !== '0';
+// 真人牌谱驱动（2026-11-26，467 局实测，见 docs/REPLAY-STRATEGY-ANALYSIS-2026-11-26.md）：
+// S1 庄家主单领出强度惩罚（前段领大牌单主=送控制，主单赢墩率仅 36.8%）；
+// S2 庄家主对领出优先级提升（79.2% 赢墩率，是主单的 2.15 倍）；
+// S4 AI 竞价 100/110 档门槛收紧（AI 庄叫 100 实际胜率 27.8%，估价在 100 档高估）；
+// S5 庄领主墩闲家跟分惩罚（庄领主墩闲家跟分是攻方第一大泄漏，场均 34.9 分）。
+// [S3 负结果存档] 将吃赢墩后继续领主加成：真人牌路直觉（427 次将吃仅 107 次连赢）
+// 在 AI 基准中实测 d-new 40.0%（-7.8pp vs base 47.8%），单关回退后恢复 48.3%——
+// AI 庄将吃后的手牌结构与真人不同（rollout 视角），机械续领主送出领出权，已整体移除。
+const FEAT_S1 = envFlag('AI_S1') !== '0';
+const FEAT_S2 = envFlag('AI_S2') !== '0';
+const FEAT_S4 = envFlag('AI_S4') !== '0';
+const FEAT_S5 = envFlag('AI_S5') !== '0';
 const TEAM_FOLLOW_SAMPLES = 24;
 const EARLY_PLAN_SAMPLES = 6;
 const EARLY_PLAN_EVENT_CAP = 220;
@@ -320,10 +332,18 @@ class GreedyStrategy {
     //   首报 90 放宽 15 分门槛（估算≥75）——单家约 43% 开叫、全 AI 桌
     //   90% 有人开叫（防弃叫重发拖节奏）；
     //   加价必须实打实（估算≥叫分+2），只有真强牌才抬价
+    // S4（2026-11-26 真人牌谱）：100 分档估价系统性高估——AI 庄叫 100 实际
+    //   胜率仅 27.8%（真人同档 77.1%），100/110 的加价门槛再收紧 10 分
+    //   （估算须 ≥112 / ≥125 才叫），未过线估算则不抬价。
     const opened = (state.bids || []).some((b) => b.type === 'score_bid');
     const floorNeed = options[0] - 15;
-    const ok = estimate >= (!opened ? floorNeed : options[0] + 2);
-    if (!ok) return null;
+    const level = options[0];
+    let needEst;
+    if (!opened) needEst = floorNeed;
+    else if (FEAT_S4 && level >= 110) needEst = level + 15;
+    else if (FEAT_S4 && level >= 100) needEst = level + 12;
+    else needEst = level + 2;
+    if (estimate < needEst) return null;
     if (rng && this.difficulty === 'easy' && rng.next() < 0.2) return null;
     return options[0];
   }
@@ -1524,7 +1544,8 @@ class GreedyStrategy {
       if (trumps.length > hand.length / 2) score += 15; // 主极多：清主消耗攻方
       else if (trumps.length > hand.length / 3) score += 8;
       if (combo.type === 'tractor') score += 12;
-      if (combo.type === 'pair') score += 6;
+      // S2（牌谱 2026-11-26）：主对领出赢墩率 79.2%（主单仅 36.8%），优先级 +6→+9
+      if (combo.type === 'pair') score += FEAT_S2 ? 9 : 6;
       if (combo.type === 'pair' && cards_[0].rank === 'BJ') score += 12; // 对大王整对必赢：别拆成两单送墩
       // 顶主守底（v4，替代旧「单大王控场 +8」）：领出单大王/顶级主，
       // 攻方压不过只会全垫小牌——白墩一张，得分≈0，还失去后手压制与
@@ -1539,6 +1560,16 @@ class GreedyStrategy {
         score -= (8 + Math.min(16, bp / 2)) * (tricksLeft >= 4 ? 1 : 0.6);
       }
       score += strength / 200; // 同型先出大主（小主清主仍可选）
+      // S1（牌谱 2026-11-26）：主单领出是最差牌型（赢墩率 36.8%，63% 被一张
+      // 更大单主压走）；前段（剩余墩 ≥5）领单牌面越强罚越重——小主试探性
+      // 清主输墩廉价（闲家要用 2/王 压 = 帮庄消耗攻方控制牌），王/2 领单
+      // 输墩是丢控制（真人牌谱前 10 墩王/2 领单 198 墩次为最大泄漏）。
+      // 末墩/近末墩（该抠底/守底）与主极多（清主节奏）不罚。
+      if (FEAT_S1 && combo.type === 'single' && tricksLeft > 1 && trumps.length <= hand.length / 2) {
+        const bigLead = strength >= 990; // 王/2 级
+        const mid = (strength - 900) / 100; // 主花色 3..A → 0..1.4
+        score -= bigLead ? 10 : mid * 3;
+      }
     } else {
       // 基线：手牌内最大（逼近顶部，逼对手用真大牌压、消耗拦牌）
       if (combo.type === 'tractor' && this._isBiggestInDomain(cards_, domainCards_, ti, cfg)) score += 14;
@@ -1644,6 +1675,15 @@ class GreedyStrategy {
       const dealerPlayed = trick.plays.some((p) => p.playerIdx === sdy.dealerIdx);
       const deny = FEAT_R1A && sdy.need > 0 && trickPts + pts >= sdy.need
         && (!dealerPlayed || curWinnerTeam === 0);
+      // S5（牌谱 2026-11-26）：庄家领主牌墩是攻方第一大分泄漏（庄领主单/
+      // 对赢墩率 36.8%/79.2%，真人数据场均 34.9 分进场）。庄家领主时我
+      // 还未表态（后位）、墩内有分或我的候选带分 → 带分候选按「庄家赢墩
+      // 概率 × 分值」加罚，无分小牌与分牌拉开差距。庄家已出且被压（锁墩/
+      // 否决路径）不受影响；末墩/卡点否决豁免。
+      if (FEAT_S5 && !sdy.isDealer && lead.isTrump && !dealerPlayed && !deny && !sweep
+          && ['single', 'pair'].includes(lead.type) && pts > 0) {
+        score -= pts * 1.5;
+      }
       // 锁墩：这墩已稳进我方（庄家出过且队友在压；或庄家未出但队友顶主
       // 且剩余牌无更大主）→ 归属与我出什么无关
       const lock = teamWinning && this._teamLocked(state, playerIdx, ctx, trick);
