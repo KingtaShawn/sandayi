@@ -137,6 +137,18 @@ const FEAT_S2 = envFlag('AI_S2') !== '0';
 const FEAT_S4 = envFlag('AI_S4') !== '0';
 const FEAT_S5 = envFlag('AI_S5') !== '0';
 const FEAT_S6 = envFlag('AI_S6') !== '0';
+// S7（2026-12-04 用户批评驱动）：庄家领出 PIMC 推演——R3 v2 只开了攻方
+// 领出（AI_R3_LEAD），庄家领出至今纯贪心零推演（台账 §5 第一条自认）。
+// 庄家每局领出约 8-9 墩、决定全部节奏，是决策权重最大的位置。移除
+// `isLeadDec && isDealerView` 早退，让庄家领出也走完整 PIMC：公开缺门
+// 过滤采样 + 共同随机数 + rollout 到收局 + V=庄家终局分−合同分。
+// 采样预算沿用 R3_SAMPLES；τ 覆盖阈值对庄家侧放大（maximize 方向，
+// 噪声同源），无胜率提升即回退。
+const FEAT_S7 = envFlag('AI_S7') !== '0';
+// S8（2026-12-04 用户指正）：源门已无分的闲家领出惩罚——无分门续送领出权
+// = 免费给庄家垫空其他分门的机会，垫空后攻方分牌再无窗口（庄家散主即可毙）。
+// 单/对/甩全覆盖，罚值按庄家可垫的分门数加权。
+const FEAT_S8 = envFlag('AI_S8') !== '0';
 const TEAM_FOLLOW_SAMPLES = 24;
 const EARLY_PLAN_SAMPLES = 6;
 const EARLY_PLAN_EVENT_CAP = 220;
@@ -1054,11 +1066,28 @@ class GreedyStrategy {
       // 对比「避让缺门 58.8% → 逼烧主 43.0% 庄胜率」，方向相反收益巨大）；
       // 领分仍罚——被将吃等于白送庄家分。
       // 已无分且庄家能垫其他分门时撤去逼主加成；能杀不等于愿意杀。
+      // S8（2026-12-04 用户指正）：源门已无分（remainingPoints=0）且庄家缺门
+      // （将吃口）时，续出该门=白送庄家垫其他分门的短牌——庄家把短分门
+      // 垫空后，攻方剩余分牌再无领出窗口，庄家用散主就能逐墩毙掉。
+      // 对子/甩牌同样适用（不是只有单张）：无分门的结构领出只消耗自己
+      // 的牌型资产，换不回任何东西。罚值按「其他门剩余分密度」加权——
+      // 庄家可垫的分门越多，白送窗口越贵。
       if (!combo.isTrump && ctx.sdy.voids && ctx.sdy.voids.dealer.has(combo.suit)
           && (!FEAT_S6 || !['throw'].includes(combo.type)
             || !this._protectedThrow(combo, ctx))
           && (!FEAT_POINT_PLAN || this._dealerCanRuff(combo, ctx))) {
         score += (freeDiscard ? 0 : 6) - pointsOf(cards_, cfg) * 1.5;
+        // S8：源门无分的结构续出惩罚（单/对/甩全覆盖）
+        if (FEAT_S8 && ctx.knowledge && ctx.knowledge.consistent
+            && ctx.knowledge.domains.get(combo.suit).remainingPoints === 0) {
+          const dealerSeat = ctx.sdy.dealerIdx;
+          const feedWindows = ['S', 'H', 'C', 'D'].filter((s) => s !== combo.suit
+            && ctx.knowledge.domains.get(s).remainingPoints > 0
+            && ctx.knowledge.seats[dealerSeat].domains.get(s).count.max > 0).length;
+          if (feedWindows > 0) {
+            score -= 6 + feedWindows * 4; // 每个可被垫空的分门 +4；≥2 窗口时 14 分罚
+          }
+        }
       }
       // （v6.3 负结果存档：主牌战已输时「大牌走墩」领出加成 +8 实测
       // a-new 40.0→41.8——大牌对子自带 10~20 分进隐性缺门将吃白送庄家，
@@ -2527,9 +2556,6 @@ class GreedyStrategy {
       const h = state.players[playerIdx].hand.length;
       if (h < 3 || h > 10) return null; // R5 管 h=2；>10 rollout 超预算
       const isLeadDec = !trick || trick.plays.length === 0;
-      // v2 攻方领出推演（AI_R3_LEAD）：逼烧主打哪门/何时清哪门是攻方最重
-      // 的决策（v1 只覆盖跟牌）；庄家领出已有 _scoreLeadSdy+R7 增强不启用
-      if (isLeadDec && !FEAT_R3_LEAD) return null;
       const n = isLeadDec ? 1 : trick.leadCombo.n;
       const need = ctx.sdy.need;
       const remainingPts = this._remainingPoints(state, ctx);
@@ -2548,7 +2574,27 @@ class GreedyStrategy {
       const camp = envFlag('AI_R3_CAMP') || 'both';
       if (camp === 'att' && isDealerView) return null;
       if (camp === 'dealer' && !isDealerView) return null;
-      if (isLeadDec && isDealerView) return null; // 领出推演：攻方试点
+      if (isLeadDec && isDealerView && !FEAT_S7) return null; // S7：庄家领出推演（原禁用位）
+      if (isLeadDec && !isDealerView && !FEAT_R3_LEAD) return null; // 攻方领出推演（v2 原逻辑）
+      // S7 限流（2026-12-04 bench 实测：无门槛全推演把 400 局基准拖到 2.5h+ 不可用）。
+      // 庄家每局领出 ~10 次，全推演成本爆炸且多数白牌局推演无增益。只在
+      // 【关键节奏点】推演，每局全局预算 3 次（AI_S7_BUDGET 可调）：
+      //   ① 庄家刚丢权（上一墩输给闲家，此刻领出选择决定能否夺回节奏）；
+      //   ② need 与暗处分接近（卡点领出差一分可能定胜负）；
+      //   ③ 手牌 6~10 张（再晚 R5 已覆盖，再早信息太少）。
+      if (FEAT_S7 && isLeadDec && isDealerView) {
+        // 每局预算 3 次：以 (seed, roundNo, 庄家) 为局指纹（手牌数会随墩变，不能入指纹）
+        const fp = `${state.seed}-${state.roundNo}-${ctx.sdy.dealerIdx}`;
+        if (!this._s7Budget || this._s7Budget.fp !== fp) {
+          this._s7Budget = { fp, n: Number(envFlag('AI_S7_BUDGET')) || 3 };
+        }
+        if (this._s7Budget.n <= 0) return null;
+        const last = (state.completedTricks || [])[(state.completedTricks || []).length - 1];
+        const lostLast = last && last.winnerIdx !== ctx.sdy.dealerIdx;
+        const critical = need > 0 && need <= remainingPts && remainingPts - need <= 30;
+        if (!(h >= 6 && h <= 10 && (lostLast || critical))) return null;
+        this._s7Budget.n--;
+      }
 
       // 对手分组（墩内已出者少 n 张）+ 未见牌账目校验（同 R5）
       const groups = [];
@@ -2568,7 +2614,14 @@ class GreedyStrategy {
       const preserveEntry = FEAT_ENTRY_PLAN && !isLeadDec && !isDealerView
         && this._wouldWin(state, trick, playerIdx, greedyPick, parseCombo(greedyPick, ti, cfg))
         && this._cashPlan(state, playerIdx, greedyPick, ctx).points >= 10;
-      const winObjective = this._useWinObjective(ctx, h, remainingPts) && !preserveEntry;
+      // S7：庄家视角的合同效用只在【庄家领出根决策】启用（庄家跟牌推演
+      // 沿用原语义）；闲家推演中的庄家模拟保持原基线对手模型不变。
+      const winObjective = isDealerView && isLeadDec
+        ? (FEAT_S7 && ctx.sdy.need > 0 && ctx.sdy.need <= remainingPts
+          && (WIN_OBJECTIVE === 'all' || (WIN_OBJECTIVE === 'late' && h <= 6)
+            || (WIN_OBJECTIVE === 'critical' && ctx.sdy.need <= 20)
+            || (WIN_OBJECTIVE === 'endgame' && h === 2)))
+        : (this._useWinObjective(ctx, h, remainingPts) && !preserveEntry);
       const sampleScale = winObjective ? WIN_SAMPLE_SCALE : 1;
       const sampleN = (h <= 4 ? R3_SAMPLES[4] : h <= 6 ? R3_SAMPLES[6]
         : h <= 8 ? R3_SAMPLES[8] : R3_SAMPLES[10]) * sampleScale;

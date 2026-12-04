@@ -40,6 +40,8 @@ const TEST_FILES = [
   'test-ai-arena.js',
   'test-ai-endgame-search.js',
   'test-ai-protected-throw.js',
+  'test-ai-dealer-pimc.js',
+  'test-ai-dry-suit-lead.js',
   'test-ai-joker-reserve.js',
   'test-ai-shared-hands.js',
   'test-ai-trump-tail-feed.js',
