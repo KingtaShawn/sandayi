@@ -4373,6 +4373,13 @@ const FEAT_S7 = envFlag('AI_S7') !== '0';
 // = 免费给庄家垫空其他分门的机会，垫空后攻方分牌再无窗口（庄家散主即可毙）。
 // 单/对/甩全覆盖，罚值按庄家可垫的分门数加权。
 const FEAT_S8 = envFlag('AI_S8') !== '0';
+// S9（2026-12-05 用户指正「更重要的是提升闲家能力」）：攻方关键领出推演增强。
+// a-new 基准 47.3%（攻方原地踏步）——闲家推演体系虽全（R3 跟牌/R5 残局/清障/
+// 接力），但领出决策有三缺口：①中局 h=7~10 拿不到合同效用（WIN_OBJECTIVE
+// 'late' 仅 h≤6），「破合同」与「多捞分」在卡点局是不同目标；②无关键节奏点
+// 识别——刚从庄家手里抢回领出权（庄家丢权）时的领出选择直接决定收割窗口；
+// ③缺 S7 式的每局推演预算，重要领出与白牌领出同权重。
+const FEAT_S9 = envFlag('AI_S9') !== '0';
 const TEAM_FOLLOW_SAMPLES = 24;
 const EARLY_PLAN_SAMPLES = 6;
 const EARLY_PLAN_EVENT_CAP = 220;
@@ -6800,6 +6807,16 @@ class GreedyStrategy {
       if (camp === 'dealer' && !isDealerView) return null;
       if (isLeadDec && isDealerView && !FEAT_S7) return null; // S7：庄家领出推演（原禁用位）
       if (isLeadDec && !isDealerView && !FEAT_R3_LEAD) return null; // 攻方领出推演（v2 原逻辑）
+      // S9：攻方关键领出——扩展 winObjective 到中局关键位（庄家刚丢权或攻方
+      // 卡点），让推演在这些位置直接以「破合同」为目标而非纯分差；并给这些
+      // 位置与 S7 同构的每局预算（AI_S9_BUDGET=4，攻方三人共享——按座位分桶）。
+      let s9KeyLead = false;
+      if (FEAT_S9 && isLeadDec && !isDealerView && h >= 5 && h <= 10) {
+        const last = (state.completedTricks || [])[(state.completedTricks || []).length - 1];
+        const wonLast = last && last.winnerIdx !== ctx.sdy.dealerIdx; // 攻方刚赢墩（庄家丢权）
+        const critical = need > 0 && need <= remainingPts && remainingPts - need <= 40;
+        s9KeyLead = !!(wonLast || critical);
+      }
       // S7 限流（2026-12-04 bench 实测：无门槛全推演把 400 局基准拖到 2.5h+ 不可用）。
       // 庄家每局领出 ~10 次，全推演成本爆炸且多数白牌局推演无增益。只在
       // 【关键节奏点】推演，每局全局预算 3 次（AI_S7_BUDGET 可调）：
@@ -6840,12 +6857,15 @@ class GreedyStrategy {
         && this._cashPlan(state, playerIdx, greedyPick, ctx).points >= 10;
       // S7：庄家视角的合同效用只在【庄家领出根决策】启用（庄家跟牌推演
       // 沿用原语义）；闲家推演中的庄家模拟保持原基线对手模型不变。
+      // S9：攻方【关键领出】同样启用合同效用（中局庄家丢权/卡点位）——
+      // 此时「破合同」与「多捞分」目标分化，纯分差 rollout 会错过最优路线。
       const winObjective = isDealerView && isLeadDec
         ? (FEAT_S7 && ctx.sdy.need > 0 && ctx.sdy.need <= remainingPts
           && (WIN_OBJECTIVE === 'all' || (WIN_OBJECTIVE === 'late' && h <= 6)
             || (WIN_OBJECTIVE === 'critical' && ctx.sdy.need <= 20)
             || (WIN_OBJECTIVE === 'endgame' && h === 2)))
-        : (this._useWinObjective(ctx, h, remainingPts) && !preserveEntry);
+        : (s9KeyLead
+          || (this._useWinObjective(ctx, h, remainingPts) && !preserveEntry));
       const sampleScale = winObjective ? WIN_SAMPLE_SCALE : 1;
       const sampleN = (h <= 4 ? R3_SAMPLES[4] : h <= 6 ? R3_SAMPLES[6]
         : h <= 8 ? R3_SAMPLES[8] : R3_SAMPLES[10]) * sampleScale;

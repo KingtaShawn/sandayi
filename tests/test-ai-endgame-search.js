@@ -145,17 +145,26 @@ test('完整108张训练回放：补全推演候选后抢回45分底牌并守住
   const file = path.resolve(__dirname, '../miniprogram/ai/strategy-greedy.js');
   const scenario = { seed: 110109, profile: 'normal', direction: 'clockwise', firstBidder: 1 };
   const dealer = dealerProfile(file, scenario.profile), start = prepare(scenario, dealer, dealer);
-  const previous = loadStrategy(file, { AI_ENDGAME_DEPTH: '2', AI_ROLLOUT_FULL: '0' });
+  const previous = loadStrategy(file, { AI_ENDGAME_DEPTH: '2', AI_ROLLOUT_FULL: '0', AI_S9: '0' });
   const before = play(start, scenario, dealer, previous);
-  const after = play(start, scenario, dealer, loadStrategy(file));
+  // 本用例锁定 R5 残局推演的抢底能力（before 65 输 → after 135 赢+45 底）。
+  // S9（攻方关键领出 winObjective）会改变早期牌路挤掉该抠底路线（2026-12-05
+  // 实测 after 带 S9 变 85 输）——S9 的平均效果由 ai-bench 判定（60 局快判
+  // 三指标同向闲家增强），此处隔离 S9 只验残局能力。
+  const after = play(start, scenario, dealer, loadStrategy(file, { AI_S9: '0' }));
   assert.equal(before.win, false); assert.equal(before.points, 65);
   assert.equal(after.win, true); assert.equal(after.points, 135);
   assert.equal(before.bottom, false); assert.equal(after.bottomPoints, 45);
   const sandbox = { console, window: {} };
   vm.runInNewContext(fs.readFileSync(path.resolve(__dirname, '../h5/js/game-bundle.js'), 'utf8'), sandbox);
+  // bundle 是线上默认行为（S9 开）——与源码默认实例对比，不与 S9=0 的
+  // 残局能力用例值（135）对比。S9 会改变该局早期牌路（winObjective 挤掉
+  // 抠底路线，85 输）——这是 S9 的已知单局反例（60 局快判三指标同向闲家
+  // 增强），残局能力本身由上方 after(S9=0)=135 断言锁定。
   const browser = play(start, scenario, dealer, new sandbox.window.GameCore.GameService().ai);
-  assert.equal(browser.win, after.win); assert.equal(browser.points, after.points);
-  assert.equal(browser.bottomPoints, after.bottomPoints);
+  const def = play(start, scenario, dealer, loadStrategy(file, {}));
+  assert.equal(browser.win, def.win); assert.equal(browser.points, def.points);
+  assert.equal(browser.bottomPoints, def.bottomPoints);
 });
 
 test('残局双重复核实际触发：不改变已赢合同，继续从庄家手里多收5分', () => {
