@@ -5309,14 +5309,23 @@ class GreedyStrategy {
           && (!FEAT_POINT_PLAN || this._dealerCanRuff(combo, ctx))) {
         score += (freeDiscard ? 0 : 6) - pointsOf(cards_, cfg) * 1.5;
         // S8：源门无分的结构续出惩罚（单/对/甩全覆盖）
+        // v2（2026-12-07 用户二次指正）：阈值从 ===0 放宽到 ≤5——剩 0~5 分
+        // 实质等价无分（攻方拿不满且 5 分内必有庄家将吃拦路）；并加
+        // 连续性加重：上一墩同门刚无分领出过 → 「一直出」正是给庄家制造
+        // 安全甩牌环境（庄家清短门/垫分门后攻方窗口全关），再罚 6。
         if (FEAT_S8 && ctx.knowledge && ctx.knowledge.consistent
-            && ctx.knowledge.domains.get(combo.suit).remainingPoints === 0) {
+            && ctx.knowledge.domains.get(combo.suit).remainingPoints <= 5) {
           const dealerSeat = ctx.sdy.dealerIdx;
           const feedWindows = ['S', 'H', 'C', 'D'].filter((s) => s !== combo.suit
             && ctx.knowledge.domains.get(s).remainingPoints > 0
             && ctx.knowledge.seats[dealerSeat].domains.get(s).count.max > 0).length;
           if (feedWindows > 0) {
             score -= 6 + feedWindows * 4; // 每个可被垫空的分门 +4；≥2 窗口时 14 分罚
+            const last = (state.completedTricks || [])[(state.completedTricks || []).length - 1];
+            if (last && last.leadPlayerIdx === playerIdx && last.leadCombo
+                && last.leadCombo.suit === combo.suit && last.points === 0) {
+              score -= 6; // 连续无分续送：庄家正在获得安全甩牌环境
+            }
           }
         }
       }
