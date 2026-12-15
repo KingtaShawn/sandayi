@@ -4380,6 +4380,47 @@ const FEAT_S8 = envFlag('AI_S8') !== '0';
 // 识别——刚从庄家手里抢回领出权（庄家丢权）时的领出选择直接决定收割窗口；
 // ③缺 S7 式的每局推演预算，重要领出与白牌领出同权重。
 const FEAT_S9 = envFlag('AI_S9') !== '0';
+// S10（2026-12-15 百局审计）：庄家领出局部修正。实测 50 个 AI 庄家局里主单领出
+// 153 次仅赢 10 次、副小单 92 次赢 16 次；但「有必赢牌就先兑现」的同种子重放
+// 是负结果（24 胜→17~20 胜，赢底 34→20~29）——庄家靠把赢牌留到终局抢末墩
+// （底牌场均 38 分），全局重排不可取。只修有牌谱实证的局部缺陷，各自可消融：
+//   PAIR_BREAK  拆对领单：主单拆对原先无罚，副单拆对仅 −3，被「小单保控制」盖过
+//   POINT_PROBE 非必赢带分主牌领出（♣10/♠5 试探被反杀）
+// 400 局同种子 ai-bench（baseline=HEAD 796734f）：d-new 庄胜 51.2%→52.8%
+//（配对翻转 +17/−11），场均庄分 +2.1；消融 去PAIR_BREAK −1.0pp、去POINT_PROBE 场均 −1.1。
+// 同批否决（同种子基准无增益或为负，均已回退，勿再提）：
+//   CASH_SURE  必赢带分领出撤回送分罚（去掉后反而 +0.3pp）
+//   ENDGAME    庄家领出推演下探到 3 张（+0.2pp 噪声内，且对动机牌谱 G71 第 18 墩无效）
+//   S12        白墩不用带分主牌将吃（d-new 51.2%→50.2%：带分主牌赢白墩实为安全落袋）
+const FEAT_S10 = envFlag('AI_S10') !== '0';
+const S10_PAIR_BREAK = envFlag('AI_S10_PAIR_BREAK') !== '0';
+const S10_POINT_PROBE = envFlag('AI_S10_POINT_PROBE') !== '0';
+// S11（2026-12-15 百局审计）：攻方必输墩垫牌的「垫最小」量纲。原式
+// (20-strength)/20*6 对含主牌的垫牌恒为 −267~−294（主牌强度 900+），等于一份隐式的
+// 「含主即废」重罚：攻方宁可送分手牌也不肯垫小主。映射到副牌量纲（主3≈副3，斜率
+// 不变）后把这份价值写成显式固定罚（与「缺门垫主 −20」同量级）。
+// 400 局同种子 ai-bench（baseline=HEAD 796734f）：a-new 庄胜 51.2%→46.5%（配对翻转
+// +9/−28，p=0.003），平均攻分 112.6→115.0，闲扣底率 24.3%→28.2%。
+// 真人当庄模式（代理庄 + 3 个 SharedAttackStrategy 闲家，300 局）庄胜 68→56。
+// 曾试 KEEP_CAP（多张跟牌结构成本封顶）：两种模式均无变化（51.5% / 68→68），已回退。
+// strategy-shared.js 的 _finalizeAttackerPlay 另修「必输墩先少送分」（AI_S11_FINALIZE）。
+const FEAT_S11 = envFlag('AI_S11') !== '0';
+// S15（2026-12-15 全局牌路换序实验）：庄家必赢副牌单张（多为 A）晚点兑现。
+// 分牌流向（400 局全 AI 自对弈）：庄家场均 1.71 张副 A，0.96 张用于领出（前 6 墩就领
+// 0.46 张），领出虽 100% 赢墩却只收 0.8 分（攻方对必赢墩不喂分）；同一张 A 留着跟牌
+// 压墩 0.30 次、墩均 6.2 分，且攻方领该门时庄家可借此夺回领出权。原打分给到
+// +7（门内最大）+4×rf（必赢），压过非必赢主对/主单等更有价值的先手。
+// 同种子基准（ai-bench，d-new）：400 局 52.8%→55.5%（配对 +23/−12）；样本外种子
+// 401–1198 共 798 局 47.4%→50.4%（配对 +52/−28，符号检验 p=0.010，闲家拿底 267→247）。
+// 闲家也用最新策略的全自对弈（all-new）样本外 800 局 47.9%→50.4%（+48/−28，p=0.029）。
+// 剂量：−3 → +1.8pp，−8 → +0.75pp（拖太久闲家拿底反增），−5 居中。只动庄家领出，
+// a-new 按构造不变。
+// 同批否决的顺序旋钮（均同种子 400 局为负，勿再提）：主多清主加成取消 42.0% / 加倍
+// 40.8% / 下探到主占 40~50% 46.3%；顶主囤积罚 ×1.5 42.8%；非必赢主单领出加罚（主多区
+// 48.8%、主少区 49.0%）；S1 罚 ×2 51.8%。相邻两次领出换序 1251 对整体 −1.56±0.48，
+// 即庄家现有领出顺序在这些方向上都已在对的一侧。
+const FEAT_S15 = envFlag('AI_S15') !== '0';
+const S15_ACE_DELAY = 5;
 const TEAM_FOLLOW_SAMPLES = 24;
 const EARLY_PLAN_SAMPLES = 6;
 const EARLY_PLAN_EVENT_CAP = 220;
@@ -5869,6 +5910,16 @@ class GreedyStrategy {
         score -= (8 + Math.min(16, bp / 2)) * (tricksLeft >= 4 ? 1 : 0.6);
       }
       score += strength / 200; // 同型先出大主（小主清主仍可选）
+      if (FEAT_S10 && combo.type !== 'eight' && tricksLeft > 1) {
+        // 无更大对可压即视为安全（单张压不了对子）；其余按「未见更大牌」判定
+        const safe = combo.type === 'pair'
+          ? this._unseenHigherPairs(di, 'TRUMP', strength) === 0 : this._unseenHigher(di, 'TRUMP', strength) === 0;
+        if (S10_PAIR_BREAK && combo.type === 'single'
+            && hand.some((h) => h !== cards_[0] && h.suit === cards_[0].suit && h.rank === cards_[0].rank)) {
+          score -= 6; // S10：主单拆对——主对领出赢墩 81%，拆成单张领出仅 13%
+        }
+        if (S10_POINT_PROBE && !safe) score -= pointsOf(cards_, cfg) / 2; // S10：非必赢带分主牌不试探
+      }
       // S1（牌谱 2026-11-26）：主单领出是最差牌型（赢墩率 36.8%，63% 被一张
       // 更大单主压走）；前段（剩余墩 ≥5）领单牌面越强罚越重——小主试探性
       // 清主输墩廉价（闲家要用 2/王 压 = 帮庄消耗攻方控制牌），王/2 领单
@@ -5891,6 +5942,8 @@ class GreedyStrategy {
         else if (combo.type === 'pair') score += 5 * rf;
         else if (combo.type === 'single') score += 4 * rf;
       }
+      // S15：必赢副牌单张（多为 A）晚点兑现——领出赢的是白墩，留着当拦牌更值钱
+      if (FEAT_S15 && sure && combo.type === 'single') score -= S15_ACE_DELAY;
       // 甩牌在三打一合法即同门无更大单元，小额 + 风险折减
       if (combo.type === 'throw') score += (sure ? 8 : 4) * rf;
       // 庄家小单领出保控制 + 短门加成（制造缺门后续将吃）
@@ -5898,7 +5951,7 @@ class GreedyStrategy {
         score += (14 - strength) / 14 * 5 + (5 - Math.min(5, domainCards_.length)) * 1.2;
         // 拆对罚（v6 AI_PAIR）：清场甩牌收割靠对子结构，小单优先领真散单
         if (FEAT_PAIR && hand.some((h) => h !== cards_[0] && h.suit === cards_[0].suit && h.rank === cards_[0].rank)) {
-          score -= 3;
+          score -= FEAT_S10 && S10_PAIR_BREAK ? 6 : 3; // S10：原 −3 被「小单+短门」加成（最多 7.2）盖过
         }
       }
       // 攻方已示缺门 → 该门领出易被将吃/白送，轻罚
@@ -5943,6 +5996,13 @@ class GreedyStrategy {
     // 两种触发下抢分都优先于省牌：豁免主牌经济/末墩储备罚，垫分加倍罚。
     const sweep = FEAT_SWEEP
       && ((sdy.need <= 0 && sdy.dealerPts >= 180) || sdy.trumpWatch);
+    // S11：「垫最小」项原式对含主牌的垫牌恒为 −267~−294，会把 1:1 的送分罚淹没；
+    // 映射到副牌量纲（主3≈副3，斜率不变）后，把这份价值写成显式固定罚。
+    const trumpInPlay = strength >= 900;
+    const smallRank = FEAT_S11 && trumpInPlay ? strength - 897 : strength;
+    const least = (20 - smallRank) / 20 * 6
+      - (FEAT_S11 && trumpInPlay && !allTrump ? 20 : 0);
+    const keep = this._discardKeep(cards_, hand, ti, ctx);
     let score = 0;
 
     if (sdy.isDealer) {
@@ -5972,7 +6032,7 @@ class GreedyStrategy {
         if (allTrump) score -= 20; // 输墩浪费主牌
         score -= pts; // 输墩绝不送分
         if (sweep) score -= pts * 2; // 破光期：垫分=亲手送庄家满分榜
-        score += (20 - strength) / 20 * 6 + this._discardKeep(cards_, hand, ti, ctx); // 垫最小（+结构保护）
+        score += least + keep; // 垫最小（+结构保护）
       }
     } else {
       // 攻方：贪心基线 + 团队配合（v4）
@@ -6049,7 +6109,7 @@ class GreedyStrategy {
           // 后位队友的接手概率由_chooseTeamFollow继续比较；不因“闲家领出”误喂分。
           return -pts * (2 + (deny ? 2 : 0) + (sweep ? 2 : 0))
             - this._throwDiscardControlCost(state, playerIdx, cards_, ctx)
-            + this._discardKeep(cards_, hand, ti, ctx);
+            + keep;
         }
         // 缺门垫主 = 纯浪费（跟主牌领出被迫出主不算）
         if (allTrump && !lead.isTrump) score -= 20;
@@ -6078,7 +6138,7 @@ class GreedyStrategy {
         }
         if (deny) score -= pts * 2; // 垫分=亲手送庄家跨合同线
         if (sweep) score -= pts * 2; // 破光期垫分=送庄家满分榜
-        score += (20 - strength) / 20 * 6 + this._discardKeep(cards_, hand, ti, ctx);
+        score += least + keep;
       }
     }
     return score;
@@ -7126,6 +7186,23 @@ __def("ai/strategy-shared", function (exports, __require, module) {
 const { GreedyStrategy } = __require('ai/strategy-greedy');
 const { domainOf, pointsOf, strengthInDomain, parseCombo } = __require('engine/combo');
 const { buildSuitDefense, suitDiscardCost } = __require('ai/suit-defense');
+const { playKey } = __require('ai/hand-plan');
+
+/** Node 侧消融开关（浏览器/小程序无 process，恒为默认开） */
+function envFlag(name) {
+  try {
+    return typeof process !== 'undefined' && process.env ? process.env[name] : undefined;
+  } catch (e) {
+    return undefined;
+  }
+}
+// S11（2026-12-15 百局审计）：守门收尾里「必输墩先少送分」。庄家（真人）领出必赢
+// 甩牌时，原逻辑先按守门长度筛候选、再看分：牌谱 G23 第 5 墩 10 张主甩下，东为
+// 保住 6 张♠一次送出 25 分（含两张♥10），庄家 40→105 直接成庄。
+// 真人当庄模式 300 局（代理庄 + 3 个 SharedAttackStrategy 闲家）：单独开 68→64，
+// 与 strategy-greedy.js 的 S11（垫牌量纲）合计 68→56。
+// AI_S11_FINALIZE=0 关闭。
+const FEAT_S11_FINALIZE = envFlag('AI_S11_FINALIZE') !== '0';
 
 function canShareHands(state, viewerIdx) {
   if (state.config.gameMode !== 'san_da_yi' || state.phase !== 'PLAYING') return false;
@@ -7257,6 +7334,17 @@ class SharedAttackStrategy extends GreedyStrategy {
     const target = Math.min(before, pairs >= 2 ? 6 : pairs > 0 ? 4 : 3);
     const loss = (cards) => Math.max(0, target - before
       + cards.filter((c) => domainOf(c, ti) === role.suit).length);
+    // 必输墩（庄家已出且在压）多张垫牌送出的分是净损失：只在「最少送分」的跟牌之间
+    // 按守门长度裁决，不拿送分换守门长度。单张垫牌沿用原逻辑（保大牌/保对仍有价值）。
+    if (FEAT_S11_FINALIZE && dealerPlayed && trick.leadCombo.n >= 2
+        && this._currentWinnerTeam(state, trick, ti, cfg) === 0) {
+      const minPts = Math.min(...candidates.map((cards) => pointsOf(cards, cfg)));
+      const floor = candidates.filter((cards) => pointsOf(cards, cfg) === minPts);
+      const inFloor = floor.some((cards) => playKey(cards) === playKey(pick));
+      return floor.reduce((best, cards) => loss(cards) < loss(best)
+        || (loss(cards) === loss(best) && !inFloor && score(cards) > score(best) + 1e-9) ? cards : best,
+      inFloor ? pick : floor[0]);
+    }
     const minLoss = Math.min(...candidates.map(loss));
     const protectedMoves = candidates.filter((cards) => loss(cards) === minLoss);
     // 同样保住守门长度时，再按赢墩、控牌、分牌成本选择；没有可避开的消耗就合法跟出。

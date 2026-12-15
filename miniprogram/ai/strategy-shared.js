@@ -4,6 +4,23 @@
 const { GreedyStrategy } = require('./strategy-greedy');
 const { domainOf, pointsOf, strengthInDomain, parseCombo } = require('../engine/combo');
 const { buildSuitDefense, suitDiscardCost } = require('./suit-defense');
+const { playKey } = require('./hand-plan');
+
+/** Node 侧消融开关（浏览器/小程序无 process，恒为默认开） */
+function envFlag(name) {
+  try {
+    return typeof process !== 'undefined' && process.env ? process.env[name] : undefined;
+  } catch (e) {
+    return undefined;
+  }
+}
+// S11（2026-12-15 百局审计）：守门收尾里「必输墩先少送分」。庄家（真人）领出必赢
+// 甩牌时，原逻辑先按守门长度筛候选、再看分：牌谱 G23 第 5 墩 10 张主甩下，东为
+// 保住 6 张♠一次送出 25 分（含两张♥10），庄家 40→105 直接成庄。
+// 真人当庄模式 300 局（代理庄 + 3 个 SharedAttackStrategy 闲家）：单独开 68→64，
+// 与 strategy-greedy.js 的 S11（垫牌量纲）合计 68→56。
+// AI_S11_FINALIZE=0 关闭。
+const FEAT_S11_FINALIZE = envFlag('AI_S11_FINALIZE') !== '0';
 
 function canShareHands(state, viewerIdx) {
   if (state.config.gameMode !== 'san_da_yi' || state.phase !== 'PLAYING') return false;
@@ -135,6 +152,17 @@ class SharedAttackStrategy extends GreedyStrategy {
     const target = Math.min(before, pairs >= 2 ? 6 : pairs > 0 ? 4 : 3);
     const loss = (cards) => Math.max(0, target - before
       + cards.filter((c) => domainOf(c, ti) === role.suit).length);
+    // 必输墩（庄家已出且在压）多张垫牌送出的分是净损失：只在「最少送分」的跟牌之间
+    // 按守门长度裁决，不拿送分换守门长度。单张垫牌沿用原逻辑（保大牌/保对仍有价值）。
+    if (FEAT_S11_FINALIZE && dealerPlayed && trick.leadCombo.n >= 2
+        && this._currentWinnerTeam(state, trick, ti, cfg) === 0) {
+      const minPts = Math.min(...candidates.map((cards) => pointsOf(cards, cfg)));
+      const floor = candidates.filter((cards) => pointsOf(cards, cfg) === minPts);
+      const inFloor = floor.some((cards) => playKey(cards) === playKey(pick));
+      return floor.reduce((best, cards) => loss(cards) < loss(best)
+        || (loss(cards) === loss(best) && !inFloor && score(cards) > score(best) + 1e-9) ? cards : best,
+      inFloor ? pick : floor[0]);
+    }
     const minLoss = Math.min(...candidates.map(loss));
     const protectedMoves = candidates.filter((cards) => loss(cards) === minLoss);
     // 同样保住守门长度时，再按赢墩、控牌、分牌成本选择；没有可避开的消耗就合法跟出。

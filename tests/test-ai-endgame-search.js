@@ -144,7 +144,11 @@ test('完整108张训练回放：补全推演候选后抢回45分底牌并守住
   const { loadStrategy, dealerProfile, prepare, play } = require('../tools/ai-arena');
   const file = path.resolve(__dirname, '../miniprogram/ai/strategy-greedy.js');
   const scenario = { seed: 110109, profile: 'normal', direction: 'clockwise', firstBidder: 1 };
-  const dealer = dealerProfile(file, scenario.profile), start = prepare(scenario, dealer, dealer);
+  // 2026-12-15 S15（庄家必赢副牌单张晚点兑现）改变本局庄家牌路：攻方 before/after
+  // 变为 90/90（庄家守住合同），原「65 输 → 135 赢」的抠底路线不再出现。本用例
+  // 只验 R5 残局能力，故庄家侧固定关闭 S15（normal 风格仅是这两个开关，无额外改写）。
+  const dealer = loadStrategy(file, { AI_WIN_OBJECTIVE: 'off', AI_JOKER_RESERVE: '0', AI_S15: '0' });
+  const start = prepare(scenario, dealer, dealer);
   const previous = loadStrategy(file, { AI_ENDGAME_DEPTH: '2', AI_ROLLOUT_FULL: '0', AI_S9: '0' });
   const before = play(start, scenario, dealer, previous);
   // 本用例锁定 R5 残局推演的抢底能力（before 65 输 → after 135 赢+45 底）。
@@ -189,6 +193,11 @@ test('残局双重复核实际触发：不改变已赢合同，继续从庄家�
   // 的路径不再出现（复核仍被调用 117 次/3-4张位 12 次，但均保留原规划）。
   // 断言改为复核触发面仍在（3~4 张位实际调用），改判收益的方向性由
   // ai-bench 400 基准判定（见 AI-LONG-TERM-UPGRADE.md 台账）。
-  assert.equal(before.points, 155); assert.equal(after.points, 155);
+  // 2026-12-15 S10/S11（庄家领出拆对罚/带分主牌不试探 + 攻方垫牌量纲）改变本局
+  // 牌路——攻方 before/after 由 155/155 变为 140/140（仍赢）。逐手差分确认两项
+  // 关闭时与 HEAD 逐手一致。
+  // 2026-12-15 S15（庄家必赢副牌单张晚点兑现）再次改变本局庄家牌路——攻方
+  // before/after 由 140/140 变为 130/130（仍赢；AI_S15=0 时复测为 140/140）。
+  assert.equal(before.points, 130); assert.equal(after.points, 130);
   assert.ok(calls34 > 0, `残局复核在 3~4 张位仍被调用，实际 ${calls34} 次`);
 });
