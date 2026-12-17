@@ -12,10 +12,12 @@ const assert = require('node:assert/strict');
 const { DEFAULT_CONFIG, createConfig } = require('../miniprogram/engine/config');
 const { createInitialState } = require('../miniprogram/core/state');
 const { transition } = require('../miniprogram/core/statemachine');
-const { runRoundToScoring } = require('../miniprogram/core/dealer-ai-loop');
+const { runRoundToScoring, stepAI } = require('../miniprogram/core/dealer-ai-loop');
 const { GreedyStrategy } = require('../miniprogram/ai/strategy-greedy');
 const { createRng } = require('../miniprogram/utils/random');
 const { computeLevelGain } = require('../miniprogram/engine/settle');
+const { legalMoves, validatePlay } = require('../miniprogram/engine/validate');
+const { GameService } = require('../miniprogram/services/game-service');
 
 const ROUNDS = 100;
 
@@ -124,4 +126,84 @@ test('AI 压测：连续多局（NEXT_ROUND 链路）升级正确', () => {
     assert.equal(state.roundNo, rounds + 1);
   }
   assert.ok(rounds >= 1);
+});
+
+/* ========== AI 出牌兜底（stepAI）：策略抛异常 / 给出不合法牌，牌局不能停在 AI 的回合上 ========== */
+
+const FB_PLAYERS = ['S', 'E', 'N', 'W'].map((seat, i) => ({ seat, team: i % 2 === 0 ? 0 : 1, isHuman: false, name: `AI${i}` }));
+const fbIds = (cards) => cards.map((c) => c.id).sort().join(',');
+
+/** 全 AI 的三打一局，发牌并推进到 PLAYING（庄家埋完底、轮到 AI 出牌） */
+function fbPlayingState(seed) {
+  const cfg = createConfig({ gameMode: 'san_da_yi', throwPenalty: 'penalty_smallest' });
+  const rng = createRng(seed);
+  let st = createInitialState(cfg, FB_PLAYERS, rng);
+  const ai = new GreedyStrategy('normal');
+  st = transition(st, { type: 'DEAL', rng });
+  for (let i = 0; i < 200 && st.phase !== 'PLAYING'; i++) {
+    if (st.phase === 'INIT_DEAL') { st = transition(st, { type: 'DEAL', rng }); continue; }
+    const r = stepAI(st, ai, rng);
+    assert.ok(r.acted, `seed=${seed} 阶段 ${st.phase} 未推进`);
+    assert.equal(r.fallback, undefined, `seed=${seed} 正常策略不应走兜底：${r.fallback}`);
+    st = r.state;
+  }
+  assert.equal(st.phase, 'PLAYING', `seed=${seed} 应进入 PLAYING`);
+  assert.equal(st.players[st.turnIdx].isHuman, false);
+  return { st, rng };
+}
+
+test('AI 出牌兜底：策略抛异常时改出第一个合法牌，牌局继续', () => {
+  const { st, rng } = fbPlayingState(1);
+  const seat = st.turnIdx, before = st.players[seat].hand.length;
+  const throwing = { decidePlay() { throw new TypeError("Cannot read properties of null (reading 'type')"); } };
+  const r = stepAI(st, throwing, rng);
+  assert.equal(r.acted, true);
+  assert.equal(r.what, `PLAY:${seat}`);
+  assert.match(r.fallback, /AI 出牌异常.*reading 'type'/);
+  assert.equal(fbIds(r.action.cards), fbIds(legalMoves(st, seat)[0]), '兜底出的是第一个合法牌');
+  assert.equal(validatePlay(st, seat, r.action.cards).ok, true);
+  assert.equal(r.state.players[seat].hand.length, before - r.action.cards.length, '牌已出手，回合推进');
+});
+
+test('AI 出牌兜底：策略给出的牌不合法时同样回退', () => {
+  const { st, rng } = fbPlayingState(2);
+  const seat = st.turnIdx;
+  const ghost = Object.assign({}, st.players[seat].hand[0], { id: '9ZZ9' });
+  const r = stepAI(st, { decidePlay: () => [ghost] }, rng);
+  assert.equal(r.acted, true);
+  assert.match(r.fallback, /AI 选择不合法/);
+  assert.equal(fbIds(r.action.cards), fbIds(legalMoves(st, seat)[0]));
+  assert.equal(validatePlay(st, seat, r.action.cards).ok, true);
+});
+
+test('AI 出牌兜底：正常策略的选择原样落盘，不打兜底标记', () => {
+  const { st } = fbPlayingState(3);
+  const seat = st.turnIdx;
+  const want = new GreedyStrategy('normal').decidePlay(st, seat, createRng(4242));
+  const r = stepAI(st, new GreedyStrategy('normal'), createRng(4242));
+  assert.equal(r.fallback, undefined);
+  assert.equal(fbIds(r.action.cards), fbIds(want));
+});
+
+test('AI 出牌兜底：GameService.tick 记 AI_PLAY_FALLBACK 日志，后续 tick 照常推进', () => {
+  const cfg = createConfig({ gameMode: 'san_da_yi', throwPenalty: 'penalty_smallest' });
+  const svc = new GameService({ config: cfg, seed: 11 });
+  svc.startGame();
+  svc.state.players.forEach((p) => { p.isHuman = false; });
+  for (let i = 0; i < 200 && svc.state.phase !== 'PLAYING'; i++) svc.tick();
+  assert.equal(svc.state.phase, 'PLAYING');
+  const seat = svc.state.turnIdx;
+  const normal = svc.ai;
+  svc.ai = { decidePlay() { throw new Error('boom'); } };
+  const r = svc.tick();
+  assert.equal(r.acted, true);
+  const logged = svc.logger.query({ type: 'AI_PLAY_FALLBACK' });
+  assert.equal(logged.length, 1);
+  assert.equal(logged[0].data.playerIdx, seat);
+  assert.match(logged[0].data.reason, /boom/);
+  // 换回正常策略后继续往下打，不再有兜底
+  svc.ai = normal;
+  for (let i = 0; i < 30; i++) svc.tick();
+  assert.equal(svc.logger.query({ type: 'AI_PLAY_FALLBACK' }).length, 1);
+  assert.ok(svc.state.phase === 'PLAYING' || svc.state.phase === 'SCORING');
 });

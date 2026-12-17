@@ -183,6 +183,10 @@ class GameService {
       this.state = r.state;
       this.archive(r.action);
       this.logger.log('AI_' + (r.what || ''), { phase: this.state.phase, turnIdx: this.state.turnIdx });
+      // AI 出牌出错、由兜底代出：记下原因，复盘时能查到是哪一手
+      if (r.fallback) {
+        this.logger.log('AI_PLAY_FALLBACK', { playerIdx: r.action.playerIdx, reason: r.fallback });
+      }
     }
     return { acted: r.acted, what: r.what };
   }

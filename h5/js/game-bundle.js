@@ -2750,14 +2750,16 @@ const { transition, enterBurying } = __require('core/statemachine');
 const { Logger } = __require('core/logger');
 const { createRng } = __require('utils/random');
 const { RuleError } = __require('engine/errors');
+const { legalMoves, validatePlay } = __require('engine/validate');
 
 /**
  * 单步 AI 推进。
  * @param {object} state 当前状态（会被 transition 产出新状态）
  * @param {object} ai AIStrategy 实例
  * @param {object} [rng]
- * @returns {{state: object, acted: boolean, what: string|null}}
- *   acted=false 表示当前无 AI 行动需求（等待真人）
+ * @returns {{state: object, acted: boolean, what: string|null, fallback?: string}}
+ *   acted=false 表示当前无 AI 行动需求（等待真人）；
+ *   fallback 非空表示这一手 AI 出错、由兜底代出（值是出错原因）
  */
 function stepAI(state, ai, rng) {
   const rand = rng || createRng();
@@ -2824,12 +2826,41 @@ function stepAI(state, ai, rng) {
     if (cur.isHuman) {
       return { state, acted: false, what: null };
     }
-    const cards = ai.decidePlay(state, state.turnIdx, rand);
-    const action = { type: 'PLAY', playerIdx: state.turnIdx, cards, ts: Date.now() };
+    const picked = aiPlay(state, ai, state.turnIdx, rand);
+    const action = { type: 'PLAY', playerIdx: state.turnIdx, cards: picked.cards, ts: Date.now() };
     const next = transition(state, action);
-    return { state: next, acted: true, action, what: `PLAY:${state.turnIdx}` };
+    return { state: next, acted: true, action, what: `PLAY:${state.turnIdx}`, fallback: picked.fallback };
   }
   return { state, acted: false, what: null };
+}
+
+/**
+ * AI 出牌 + 兜底。策略抛异常、或给出的牌不合法时，改出第一个合法牌——
+ * 出错也不能让牌局停在 AI 的回合上（铁律：实际出手必过 validatePlay）。
+ * @param {object} state
+ * @param {object} ai AIStrategy 实例
+ * @param {number} playerIdx
+ * @param {object} rand
+ * @returns {{cards: Array<object>, fallback?: string}} fallback 为空表示用的是 AI 自己的选择
+ */
+function aiPlay(state, ai, playerIdx, rand) {
+  try {
+    const cards = ai.decidePlay(state, playerIdx, rand);
+    const check = validatePlay(state, playerIdx, cards);
+    if (check.ok) return { cards };
+    return playFallback(state, playerIdx, `AI 选择不合法：${check.reason}`);
+  } catch (e) {
+    return playFallback(state, playerIdx, `AI 出牌异常：${e && e.message}`);
+  }
+}
+
+/**
+ * 兜底出牌：第一个合法牌。连合法牌都没有说明状态已损坏，照旧抛规则错误。
+ */
+function playFallback(state, playerIdx, reason) {
+  const moves = legalMoves(state, playerIdx);
+  if (!moves.length) throw new RuleError('E101', `玩家 ${playerIdx} 无合法出牌，AI 兜底失败`);
+  return { cards: moves[0], fallback: reason };
 }
 
 /**
@@ -3002,7 +3033,7 @@ function runRoundToScoring(state0, ai, rng, logger) {
   return { state, steps, illegalCount };
 }
 
-module.exports = { stepAI, aiBidOptions, finishBidding, runRoundToScoring };
+module.exports = { stepAI, aiBidOptions, finishBidding, runRoundToScoring, aiPlay };
 
 });
 __def("core/logger", function (exports, __require, module) {
@@ -5743,9 +5774,11 @@ class GreedyStrategy {
     return pairs > 0 && !this._dealerCanRuff(combo, ctx);
   }
 
-  /** 保守判断庄家是否仍可能压住单张/对子；甩牌等复杂结构不作额外锁墩承诺。 */
+  /** 保守判断庄家是否仍可能压住单张/对子；甩牌等复杂结构不作额外锁墩承诺。
+   *  跨域混垫（主+副、两门副牌）没有牌型（parseCombo 为 null），同样按「可能被压」处理——
+   *  接力比较集里的混垫候选曾让这里直接读 null.type 抛错，AI 该手出不了牌。 */
   _dealerCanBeat(combo, ctx) {
-    if (!ctx.knowledge || !['single', 'pair'].includes(combo.type)) return true;
+    if (!combo || !ctx.knowledge || !['single', 'pair'].includes(combo.type)) return true;
     const dom = ctx.knowledge.seats[ctx.sdy.dealerIdx].domains.get(combo.suit);
     const enough = combo.type === 'pair' ? dom.pairs.max > 0 : dom.count.max > 0;
     const higher = combo.type === 'pair'
@@ -7797,6 +7830,10 @@ class GameService {
       this.state = r.state;
       this.archive(r.action);
       this.logger.log('AI_' + (r.what || ''), { phase: this.state.phase, turnIdx: this.state.turnIdx });
+      // AI 出牌出错、由兜底代出：记下原因，复盘时能查到是哪一手
+      if (r.fallback) {
+        this.logger.log('AI_PLAY_FALLBACK', { playerIdx: r.action.playerIdx, reason: r.fallback });
+      }
     }
     return { acted: r.acted, what: r.what };
   }

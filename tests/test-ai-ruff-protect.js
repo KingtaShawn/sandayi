@@ -130,6 +130,35 @@ test('对子墩缺门时合法的混门垫牌不触发护主，也不应因无�
   assert.equal(ai._chooseRuffProtection(state, 2, ai._buildCtx(state, 2), candidates, mixed), null);
 });
 
+test('对子墩缺门、手里同时有副牌分和主牌分：混门带分垫牌进入接力比较集也不得报错', () => {
+  // 带分最多的合法候选是「♣10 + ♥10」这种跨域混垫（无牌型）；它的接力胜率不低于实选将吃时，
+  // 护主判断会拿它去问「庄家能否压住」——原先直接读 null.type 抛错，AI 这一手出不了牌。
+  const state = ruffPosition({ pair: true });
+  const name = (c) => c.suit + c.rank;
+  const swap = (a, nameA, b, nameB) => {
+    const i = a.findIndex((c) => name(c) === nameA), j = b.findIndex((c) => name(c) === nameB);
+    assert.ok(i >= 0 && j >= 0, `${nameA} / ${nameB}`);
+    [a[i], b[j]] = [b[j], a[i]];
+  };
+  swap(state.players[2].hand, 'CQ', state.bottomCards, 'C10');
+  swap(state.players[2].hand, 'C9', state.players[0].hand, 'H10');
+  const ai = new GreedyStrategy(), ctx = ai._buildCtx(state, 2);
+  assert.equal(ctx.knowledge.consistent, true);
+  const candidates = legalMoves(state, 2), ti = state.trumpInfo, cfg = state.config;
+  const mixed = candidates.find((cs) => parseCombo(cs, ti, cfg) === null && pointsOf(cs, cfg) === 20);
+  assert.ok(mixed, '应存在带 20 分的混门垫牌候选');
+  const ruff = candidates.find((cs) => cs.length === 2 && cs.every((c) => domainOf(c, ti) === 'TRUMP')
+    && ai._wouldWin(state, state.currentTrick, 2, cs, parseCombo(cs, ti, cfg)) && cs[0].rank === '3');
+  assert.ok(ruff);
+  const estimates = ai._teamFollowEstimates(state, 2, ctx, candidates, ruff);
+  assert.ok(estimates.some((e) => e.cards === mixed && e.teamWin >= estimates.find((e) => e.cards === ruff).teamWin),
+    '混门垫牌须进入比较集且接力胜率不低于实选，才能走到护主判断');
+  const adjusted = ai._chooseRuffProtection(state, 2, ctx, candidates, ruff);
+  assert.ok(adjusted === null || adjusted.every((c) => domainOf(c, ti) === 'TRUMP'));
+  const pick = ai.decidePlay(state, 2);
+  assert.equal(validatePlay(state, 2, pick).ok, true);
+});
+
 test('中盘8张也要防庄家超毙，不能只在前期保护分牌', () => {
   const state = ruffPosition();
   for (const p of state.players) state.completedTricks[0].plays[0].cards.push(...p.hand.splice(-4));

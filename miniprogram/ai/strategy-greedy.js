@@ -1519,9 +1519,11 @@ class GreedyStrategy {
     return pairs > 0 && !this._dealerCanRuff(combo, ctx);
   }
 
-  /** 保守判断庄家是否仍可能压住单张/对子；甩牌等复杂结构不作额外锁墩承诺。 */
+  /** 保守判断庄家是否仍可能压住单张/对子；甩牌等复杂结构不作额外锁墩承诺。
+   *  跨域混垫（主+副、两门副牌）没有牌型（parseCombo 为 null），同样按「可能被压」处理——
+   *  接力比较集里的混垫候选曾让这里直接读 null.type 抛错，AI 该手出不了牌。 */
   _dealerCanBeat(combo, ctx) {
-    if (!ctx.knowledge || !['single', 'pair'].includes(combo.type)) return true;
+    if (!combo || !ctx.knowledge || !['single', 'pair'].includes(combo.type)) return true;
     const dom = ctx.knowledge.seats[ctx.sdy.dealerIdx].domains.get(combo.suit);
     const enough = combo.type === 'pair' ? dom.pairs.max > 0 : dom.count.max > 0;
     const higher = combo.type === 'pair'
