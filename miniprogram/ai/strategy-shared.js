@@ -32,6 +32,18 @@ const FEAT_S11_FINALIZE = envFlag('AI_S11_FINALIZE') !== '0';
 // AI_S16=0 关闭，AI_S16_FEED 调强度。
 const FEAT_S16 = envFlag('AI_S16') !== '0';
 const S16_FEED = Number(envFlag('AI_S16_FEED')) || 6;
+// S18（2026-12-17 真人闲家牌路模仿）：真人的优势在具体出哪一张。用真人当闲家的 45 局、752 个出牌
+// 决策训练的小网络（ai/attacker-imitation-model.js）给全部合法出法打「像不像真人出的」分；线上闲家
+// 先出自己的选择，模型分最高的不是它、且领先超过 S18_MARGIN 时才改成那一手。只在真人独自坐庄时启用。
+//   陪练 = 模仿庄家（真人当庄 142 局训练，与本模型的数据不重叠），同牌对照，三组各 426 局：
+//     闲家胜 156 → 165、152 → 164、156 → 160（新赢/新输 15/6、17/5、11/7），
+//     庄分 −1.07 ± 0.95、−0.83 ± 0.83、−0.31 ± 0.87；只看随机牌（852 局）：302 → 315（25/12）。
+//     对照：在同样的干预点上随机换一手，闲家胜 159、158、156；阈值 2.5 是 165、161、167（来回换牌，没有净收益）。
+//   学到的牌路很集中：线上闲家要领副牌单张时改成领对子（100 局里改 31 手，30 手是这一种）。
+// AI_S18=0 关闭，AI_S18_MARGIN 调阈值。
+const FEAT_S18 = envFlag('AI_S18') !== '0';
+const S18_MARGIN = Number(envFlag('AI_S18_MARGIN')) || 4;
+const { attackerImitation } = require('./attacker-imitation-model');
 
 function canShareHands(state, viewerIdx) {
   if (state.config.gameMode !== 'san_da_yi' || state.phase !== 'PLAYING') return false;
@@ -86,11 +98,22 @@ class SharedAttackStrategy extends GreedyStrategy {
   }
 
   decidePlay(state, playerIdx, rng) {
-    // S16 的适用范围按真实局面判一次（推演用的模拟局面里没有 isHuman 标记，判不出来）
+    // S16 / S18 的适用范围按真实局面判一次（推演用的模拟局面里没有 isHuman 标记，判不出来）
+    const humanDealer = FEAT_S18 && canShareHands(state, playerIdx);
     const prev = this.humanDealerMode;
     this.humanDealerMode = FEAT_S16 && canShareHands(state, playerIdx);
     try {
-      return super.decidePlay(state, playerIdx, rng);
+      const pick = super.decidePlay(state, playerIdx, rng);
+      // S18：真人闲家牌路修正。模型只在领出上比线上准（跟牌 69.7% 对 70.7%），所以只在领出时用；
+      // 庄家还有满分风险时不插手（线上的防满分收尾是一整套配合，tests/test-ai-suit-defense.js）。
+      // 增强件：模型不接手时原样返回线上选择。
+      const trick = state.currentTrick;
+      if (!humanDealer || (trick && trick.plays.length)) return pick;
+      const alt = attackerImitation(state, playerIdx, pick, S18_MARGIN);
+      if (!alt) return pick;
+      let risky = true; // 判不出满分风险就当有，不改
+      try { risky = this._hasSweepRisk(state, this._buildCtx(state, playerIdx)); } catch (e) { /* 保持不改 */ }
+      return risky ? pick : alt;
     } finally {
       this.humanDealerMode = prev;
     }

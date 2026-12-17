@@ -245,3 +245,86 @@ test('S16：真人独自坐庄、队友在压、庄家还没出手时，不改�
   off.humanDealerMode = true;
   for (const cs of pending.quiet) assert.equal(gain(off, pending.st, cs), 0, 'AI_S16=0 应关闭');
 });
+
+/* ========== S18：真人闲家牌路修正（模仿模型叠在线上闲家上面） ========== */
+const AM = require('../miniprogram/ai/attacker-imitation-model');
+const keyOf = (cs) => cs.map((c) => c.id).sort().join('+');
+
+/** 从 position(seed) 起全桌用普通贪心走 step 步（不经过 S18），停在那一帧 */
+function frameAt(seed, step) {
+  let st = position(seed);
+  const plain = new GreedyStrategy();
+  for (let i = 0; i < step && st.phase === 'PLAYING'; i++) st = transition(st, { type: 'PLAY', playerIdx: st.turnIdx, cards: plain.decidePlay(st, st.turnIdx), ts: 0 });
+  assert.equal(st.phase, 'PLAYING', '牌局应还没结束');
+  assert.notEqual(st.turnIdx, st.dealerIdx, '轮到闲家出牌');
+  return st;
+}
+/** 不带 S18 的线上闲家选择（humanDealer：是否按真人独自坐庄算，S16 和共读随之开关） */
+function basePick(ai, st, humanDealer) {
+  ai.humanDealerMode = humanDealer;
+  try { return GreedyStrategy.prototype.decidePlay.call(ai, st, st.turnIdx); } finally { ai.humanDealerMode = undefined; }
+}
+/** 按给定环境变量重新加载一份 SharedAttackStrategy（用完恢复环境和缓存） */
+function loadWith(env, file) {
+  const saved = Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]]));
+  Object.assign(process.env, env);
+  delete require.cache[file];
+  const S = require(file).SharedAttackStrategy;
+  delete require.cache[file];
+  for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  require(file);
+  return S;
+}
+
+test('S18：真人独自坐庄时，模型分最高的出法明显更像真人才改；全 AI、真人当闲家、关闭开关、调高阈值都不改', () => {
+  // 47003 这局第 52 步：线上闲家领 ♥10 单张，真人模型明显更愿意领 ♥10 对（领先 5.96：阈值 4 改，6 不改）
+  const ai = new SharedAttackStrategy(), st = frameAt(47003, 52), base = basePick(ai, st, true);
+  const pick = AM.attackerImitation(st, st.turnIdx, base, 4);
+  assert.ok(pick && keyOf(pick) !== keyOf(base), '领先超过 4 应改牌');
+  assert.equal(validatePlay(st, st.turnIdx, pick).ok, true, '改出来的必须是合法出法');
+  assert.equal(AM.attackerImitation(st, st.turnIdx, base, 6), null, '领先不到 6 不改');
+  assert.equal(AM.attackerImitation(st, st.turnIdx, pick, 4), null, '线上选择已经是模型的第一名时不改');
+  assert.deepEqual(ai.decidePlay(st, st.turnIdx), pick, '真人独自坐庄：出模型的那一手');
+  assert.equal(ai.humanDealerMode, undefined, '用完复位');
+
+  // 全 AI 对局 / 真人当闲家（AI 坐庄）：同一个局面不改
+  for (const mutate of [
+    (s) => s.players.forEach((p) => { p.isHuman = false; }),
+    (s) => { s.players[s.dealerIdx].isHuman = false; s.players[s.turnIdx].isHuman = true; }
+  ]) {
+    const other = structuredClone(st);
+    mutate(other);
+    assert.equal(canShareHands(other, other.turnIdx), false);
+    assert.deepEqual(ai.decidePlay(other, other.turnIdx), basePick(ai, other, false), '这两种局面不该改');
+  }
+
+  const file = require.resolve('../miniprogram/ai/strategy-shared.js');
+  assert.deepEqual(new (loadWith({ AI_S18: '0' }, file))().decidePlay(st, st.turnIdx), base, 'AI_S18=0 关闭');
+  assert.deepEqual(new (loadWith({ AI_S18_MARGIN: '6' }, file))().decidePlay(st, st.turnIdx), base, 'AI_S18_MARGIN 调高阈值后不改');
+  assert.deepEqual(new (loadWith({ AI_S18_MARGIN: '2.5' }, file))().decidePlay(st, st.turnIdx), pick, 'AI_S18_MARGIN 调低阈值仍然改');
+});
+
+test('S18：模型只看这家自己能知道的信息（候选在公开决策视图上枚举，甩牌不查别人的真实手牌）；特征维度和权重对得上', () => {
+  assert.equal(AM.CAND.length, 44);
+  assert.equal(AM.CTX.length, 17);
+  assert.equal(AM.D, AM.CAND_DIM + AM.CTX_DIM);
+  const ai = new SharedAttackStrategy();
+  for (const [seed, step] of [[47003, 52], [47014, 52], [47014, 76]]) {
+    const st = frameAt(seed, step), seat = st.turnIdx, base = basePick(ai, st, true);
+    const open = AM.featurize(st, seat, base);
+    const truth = legalMoves(st, seat).map(keyOf);
+    assert.ok(open.legal.length >= 1 && open.legal.every((cs) => truth.includes(keyOf(cs))), '候选是引擎合法出法的子集（公开视图下不保证成立的甩牌不进候选）');
+    assert.ok(open.cand.every((v) => v.length === AM.CAND_DIM) && open.ctx.length === AM.CTX_DIM);
+    assert.equal(keyOf(open.legal[open.aiBest]), keyOf(base), '线上选择标在对应的候选上');
+    const u = AM.logits(open);
+    assert.equal(u.length, open.legal.length);
+    assert.ok(u.every(Number.isFinite));
+    // 藏起其他三家的手牌和底牌：特征逐项不变，一次都不读
+    const reads = seal(st, [0, 1, 2, 3].filter((s) => s !== seat));
+    const sealed = AM.featurize(st, seat, base);
+    assert.deepEqual({ aiBest: sealed.aiBest, ctx: Array.from(sealed.ctx), cand: sealed.cand.map((v) => Array.from(v)) },
+      { aiBest: open.aiBest, ctx: Array.from(open.ctx), cand: open.cand.map((v) => Array.from(v)) }, '特征不依赖别人的手牌和底牌');
+    assert.equal(reads(), 0, '不该读别人的手牌或底牌');
+    assert.deepEqual(Array.from(AM.logits(sealed)), Array.from(u));
+  }
+});
