@@ -7236,6 +7236,17 @@ function envFlag(name) {
 // 与 strategy-greedy.js 的 S11（垫牌量纲）合计 68→56。
 // AI_S11_FINALIZE=0 关闭。
 const FEAT_S11_FINALIZE = envFlag('AI_S11_FINALIZE') !== '0';
+// S16（2026-12-17 真人锚定对照，142 局）：真人当庄时，队友在压、庄家还没出手的墩，原有的
+// 喂分试探偏保守——真人缺门时并不见牌就毙（墩内 0 分只 52% 用主毙，AI 庄家 94%）。给
+// 「不改变归属」的带分跟法再加 S16_FEED × 分（推演里的模拟局面同样生效）。
+//   真人锚定重放（这类改动不改变本墩归属，真人的录像出牌对得上，可以 A/B）：
+//     真人场均 98.6 → 95.4、成庄 81 → 76、闲家胜 61 → 66；反向旋钮 +0.1 ± 3.9、
+//     同局面随机打 −0.5 ± 3.9（都无效）。
+//   无偏基准 ai-shared-bench 128 场景（AI 庄家四种风格）：75.0% → 75.0%（新赢 5 / 丢 5）。
+//   全 AI 模式不启用（实测庄分 +2.7 ± 3.6，偏亏），所以只在真人独自坐庄时生效。
+// AI_S16=0 关闭，AI_S16_FEED 调强度。
+const FEAT_S16 = envFlag('AI_S16') !== '0';
+const S16_FEED = Number(envFlag('AI_S16_FEED')) || 6;
 
 function canShareHands(state, viewerIdx) {
   if (state.config.gameMode !== 'san_da_yi' || state.phase !== 'PLAYING') return false;
@@ -7287,6 +7298,34 @@ class SharedAttackStrategy extends GreedyStrategy {
       if (readings.size) ctx.teamReadings.set(seat, readings);
     });
     return ctx;
+  }
+
+  decidePlay(state, playerIdx, rng) {
+    // S16 的适用范围按真实局面判一次（推演用的模拟局面里没有 isHuman 标记，判不出来）
+    const prev = this.humanDealerMode;
+    this.humanDealerMode = FEAT_S16 && canShareHands(state, playerIdx);
+    try {
+      return super.decidePlay(state, playerIdx, rng);
+    } finally {
+      this.humanDealerMode = prev;
+    }
+  }
+
+  _scoreFollow(state, playerIdx, cards_, ctx) {
+    return super._scoreFollow(state, playerIdx, cards_, ctx) + this._humanDealerFeedBonus(state, playerIdx, cards_);
+  }
+
+  /** S16：真人当庄、队友在压、庄家还没出手，且这手不改变归属时，带分跟法的加成（分 × S16_FEED）。 */
+  _humanDealerFeedBonus(state, playerIdx, cards_) {
+    if (!FEAT_S16 || !this.humanDealerMode) return 0;
+    const pts = pointsOf(cards_, state.config);
+    if (!pts) return 0;
+    const trick = state.currentTrick;
+    if (!trick || !trick.plays.length) return 0;
+    if (trick.plays.some((p) => p.playerIdx === state.dealerIdx)) return 0;
+    if (this._currentWinnerTeam(state, trick, state.trumpInfo, state.config) !== 1) return 0;
+    if (this._wouldWin(state, trick, playerIdx, cards_, parseCombo(cards_, state.trumpInfo, state.config))) return 0;
+    return S16_FEED * pts;
   }
 
   /**

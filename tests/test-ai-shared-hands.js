@@ -183,3 +183,65 @@ test('H5无process环境与小程序在开局和中期共用相同渐进算牌�
     assert.deepEqual(Array.from(browserAI.decidePlay(st, seat), (c) => c.id), ai.decidePlay(st, seat).map((c) => c.id));
   }
 });
+
+/* ========== S16：真人独自坐庄时，队友在压的墩多喂分 ========== */
+const { legalMoves } = require('../miniprogram/engine/validate');
+const { pointsOf, parseCombo } = require('../miniprogram/engine/combo');
+
+test('S16：真人独自坐庄、队友在压、庄家还没出手时，不改变归属的带分跟法加分', () => {
+  const plain = new GreedyStrategy(), training = new SharedAttackStrategy(), dealer = dealerProfile(FILE, 'normal');
+  // 走一局，找出「队友在压、庄家未出手」和「庄家已出手、我方在压」两种局面，我手里都有带分且不改变归属的跟法
+  let st = position(47009);
+  const pending = { quiet: [] }, locked = { quiet: [] };
+  for (let step = 0; step < 180 && st.phase === 'PLAYING' && !(pending.st && locked.st); step++) {
+    const seat = st.turnIdx, t = st.currentTrick, attacker = seat !== st.dealerIdx;
+    const box = attacker && t && t.plays.length && training._currentWinnerTeam(st, t, st.trumpInfo, st.config) === 1
+      ? (t.plays.some((p) => p.playerIdx === st.dealerIdx) ? locked : pending) : null;
+    if (box && !box.st) {
+      box.quiet = legalMoves(st, seat).filter((cs) => pointsOf(cs, st.config) > 0
+        && !training._wouldWin(st, t, seat, cs, parseCombo(cs, st.trumpInfo, st.config)));
+      if (box.quiet.length) box.st = st;
+      else box.quiet = [];
+    }
+    if (!(pending.st && locked.st)) st = transition(st, { type: 'PLAY', playerIdx: seat, cards: (attacker ? plain : dealer).decidePlay(st, seat), ts: 0 });
+  }
+  assert.ok(pending.st && locked.st, '实际牌局里应同时出现这两种局面');
+  const gain = (ai, at, cs) => ai._scoreFollow(at, at.turnIdx, cs, ai._buildCtx(at, at.turnIdx))
+    - GreedyStrategy.prototype._scoreFollow.call(ai, at, at.turnIdx, cs, ai._buildCtx(at, at.turnIdx));
+  training.humanDealerMode = true;
+  for (const cs of pending.quiet) {
+    const g = gain(training, pending.st, cs), ratio = g / pointsOf(cs, pending.st.config);
+    assert.ok(g > 0 && Math.abs(ratio - Math.round(ratio)) < 1e-9, `${cs.map((c) => c.id).join('+')} 应按分的整数倍加分，得到 ${g}`);
+  }
+  for (const cs of locked.quiet) assert.equal(gain(training, locked.st, cs), 0, '庄家已出手的墩不走这条加成');
+  const cur = pending.st, t = cur.currentTrick;
+  const others = legalMoves(cur, cur.turnIdx).filter((cs) => pointsOf(cs, cur.config) === 0
+    || training._wouldWin(cur, t, cur.turnIdx, cs, parseCombo(cs, cur.trumpInfo, cur.config)));
+  for (const cs of others) assert.equal(gain(training, cur, cs), 0, `${cs.map((c) => c.id).join('+')} 不带分或会赢下墩，不该加`);
+  training.humanDealerMode = undefined;
+
+  // 走 decidePlay 的真实路径：真人当庄时推演里会出现加成，且用完复位
+  const seen = [], orig = training._humanDealerFeedBonus;
+  training._humanDealerFeedBonus = function (state, seat, cs) { const b = orig.call(this, state, seat, cs); if (b) seen.push(b); return b; };
+  training.decidePlay(cur, cur.turnIdx);
+  assert.ok(seen.length > 0, '真人独自坐庄时应生效');
+  assert.equal(training.humanDealerMode, undefined);
+  // 全 AI 对局：同一个局面不加
+  seen.length = 0;
+  const allAI = structuredClone(cur);
+  allAI.players.forEach((p) => { p.isHuman = false; });
+  training.decidePlay(allAI, allAI.turnIdx);
+  assert.equal(seen.length, 0, '全 AI 对局不启用');
+
+  // AI_S16=0 关闭
+  const file = require.resolve('../miniprogram/ai/strategy-shared.js'), saved = process.env.AI_S16;
+  process.env.AI_S16 = '0';
+  delete require.cache[file];
+  const Off = require(file).SharedAttackStrategy;
+  delete require.cache[file];
+  if (saved === undefined) delete process.env.AI_S16; else process.env.AI_S16 = saved;
+  require(file);
+  const off = new Off();
+  off.humanDealerMode = true;
+  for (const cs of pending.quiet) assert.equal(gain(off, pending.st, cs), 0, 'AI_S16=0 应关闭');
+});
