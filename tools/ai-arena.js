@@ -180,7 +180,7 @@ async function run(options, onProgress = () => {}) {
   const chunks = Array.from({ length: count }, () => []);
   jobs.forEach((job, i) => chunks[i % count].push(job));
   const rows = (await Promise.all(chunks.map((jobs) => new Promise((resolve, reject) => {
-    const worker = new Worker(__filename, { workerData: { ...options, jobs } });
+    const worker = new Worker(__filename, { workerData: { ...options, jobs, arena: true } });
     worker.on('message', (m) => m.rows ? resolve(m.rows) : onProgress(m));
     worker.on('error', reject);
     worker.on('exit', (code) => { if (code) reject(Error(`worker exit ${code}`)); });
@@ -189,7 +189,8 @@ async function run(options, onProgress = () => {}) {
   summary: summarize(rows, options.variants, options.reference), rows };
 }
 
-if (!isMainThread) {
+// 只在本工具自己起的线程里跑（别的工具的线程 require 本文件只为拿 dealerProfile 等函数）
+if (!isMainThread && workerData && workerData.arena) {
   const o = workerData;
   const attackers = Object.fromEntries(o.variants.map((v) => [v, loadStrategy(v === o.reference ? o.baseline : o.candidate, VARIANTS[v])]));
   const dealers = Object.fromEntries(o.profiles.map((p) => [p, dealerProfile(o.baseline, p)]));
