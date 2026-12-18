@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const fs = require('node:fs');
 const vm = require('node:vm');
-const { SharedAttackStrategy, canShareHands, readingProgress } = require('../miniprogram/ai/strategy-shared');
+const { SharedAttackStrategy, canShareHands, readingProgress, isAiDealerTeam } = require('../miniprogram/ai/strategy-shared');
 const { GreedyStrategy } = require('../miniprogram/ai/strategy-greedy');
 const { GameService } = require('../miniprogram/services/game-service');
 const { domainOf } = require('../miniprogram/engine/combo');
@@ -276,7 +276,7 @@ function loadWith(env, file) {
   return S;
 }
 
-test('S18：真人独自坐庄时，模型分最高的出法明显更像真人才改；全 AI、真人当闲家、关闭开关、调高阈值都不改', () => {
+test('S18：真人独自坐庄时（以及 AI 坐庄、这家是 AI 闲家时），模型分最高的出法明显更像真人才改；真人当闲家自己出手、关闭开关、调高阈值都不改', () => {
   // 47003 这局第 52 步：线上闲家领 ♥10 单张，真人模型明显更愿意领 ♥10 对（领先 5.96：阈值 4 改，6 不改）
   const ai = new SharedAttackStrategy(), st = frameAt(47003, 52), base = basePick(ai, st, true);
   const pick = AM.attackerImitation(st, st.turnIdx, base, 4);
@@ -287,18 +287,29 @@ test('S18：真人独自坐庄时，模型分最高的出法明显更像真人�
   assert.deepEqual(ai.decidePlay(st, st.turnIdx), pick, '真人独自坐庄：出模型的那一手');
   assert.equal(ai.humanDealerMode, undefined, '用完复位');
 
-  // 全 AI 对局 / 真人当闲家（AI 坐庄）：同一个局面不改
+  // 全 AI 对局 / 真人当闲家（AI 坐庄）：2026-12-18 起 S18 默认也生效（S19 让 AI 庄家变强，闲家同样用真人牌路修正）；
+  // 这时没有共读和 S16，线上闲家的底牌选择可能不同，所以按「它自己的底牌选择 + 模型修正」来对
+  const file = require.resolve('../miniprogram/ai/strategy-shared.js');
+  // 这一家是 AI 闲家：全 AI 对局；真人当闲家时的 AI 队友
   for (const mutate of [
     (s) => s.players.forEach((p) => { p.isHuman = false; }),
-    (s) => { s.players[s.dealerIdx].isHuman = false; s.players[s.turnIdx].isHuman = true; }
+    (s) => { s.players[s.dealerIdx].isHuman = false; s.players[(s.turnIdx + 1) % 4].isHuman = true; }
   ]) {
     const other = structuredClone(st);
     mutate(other);
     assert.equal(canShareHands(other, other.turnIdx), false);
-    assert.deepEqual(ai.decidePlay(other, other.turnIdx), basePick(ai, other, false), '这两种局面不该改');
+    assert.equal(isAiDealerTeam(other, other.turnIdx), true);
+    const own = basePick(ai, other, false);
+    assert.deepEqual(ai.decidePlay(other, other.turnIdx), AM.attackerImitation(other, other.turnIdx, own, 4) || own, 'AI 坐庄、这家是 AI 闲家：同样走 S18');
+    assert.deepEqual(new (loadWith({ AI_S18_ALL: '0' }, file))().decidePlay(other, other.turnIdx), own, 'AI_S18_ALL=0：AI 坐庄时不改');
   }
+  // 这一家是真人自己（真人当闲家）：不出 S18 的牌
+  const mine = structuredClone(st);
+  mine.players[mine.dealerIdx].isHuman = false;
+  mine.players[mine.turnIdx].isHuman = true;
+  assert.equal(isAiDealerTeam(mine, mine.turnIdx), false);
+  assert.deepEqual(ai.decidePlay(mine, mine.turnIdx), basePick(ai, mine, false), '真人自己出手的位置不走 S18');
 
-  const file = require.resolve('../miniprogram/ai/strategy-shared.js');
   assert.deepEqual(new (loadWith({ AI_S18: '0' }, file))().decidePlay(st, st.turnIdx), base, 'AI_S18=0 关闭');
   assert.deepEqual(new (loadWith({ AI_S18_MARGIN: '6' }, file))().decidePlay(st, st.turnIdx), base, 'AI_S18_MARGIN 调高阈值后不改');
   assert.deepEqual(new (loadWith({ AI_S18_MARGIN: '2.5' }, file))().decidePlay(st, st.turnIdx), pick, 'AI_S18_MARGIN 调低阈值仍然改');

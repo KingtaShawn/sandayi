@@ -44,12 +44,43 @@ const S16_FEED = Number(envFlag('AI_S16_FEED')) || 6;
 const FEAT_S18 = envFlag('AI_S18') !== '0';
 const S18_MARGIN = Number(envFlag('AI_S18_MARGIN')) || 4;
 const { attackerImitation } = require('./attacker-imitation-model');
+// S19（2026-12-18 真人庄家牌路模仿）：AI 坐庄时按真人庄家模型出牌和埋底（ai/dealer-imitation-model.js，
+// 真人当庄 142 局、2347 个出牌决策训练：留出局上真人选的那一手排第一 62.7%，AI 庄家 49.9%）。
+// 庄家座位不是真人时启用——真人当闲家时的 AI 庄家、全 AI 对局都算；简单难度的 AI 不走这个类，不变。
+//   对当前 AI 闲家（真人当庄模式，同一批 142 副牌）：庄家场均 102.7、成庄 83（埋底照录像），
+//   101.2、成庄 86（模型自己埋底）；原 AI 庄家 86.2、成庄 64；真人 98.6、成庄 81。
+//   全 AI 对局（tools/human-like-bench.js --all-ai，426 局 = 142 录像 + 284 随机，同样的闲家）：
+//     庄家场均 87.4 → 101.8（+14.45 ± 3.41），成庄 202 → 265，闲家胜 224 → 161；只看随机牌 136 → 181 成庄。
+//     埋底：模型埋底比原来的多 3.1 ± 3.5 分，成庄 181 对 185（打平），取模型——和出牌模型同一批数据学的。
+// AI_S19=0 关闭；AI_S19_BURY=0 只换出牌、埋底仍用原来的。
+const FEAT_S19 = envFlag('AI_S19') !== '0';
+const FEAT_S19_BURY = envFlag('AI_S19_BURY') !== '0';
+const { dealerImitation, dealerBuryImitation } = require('./dealer-imitation-model');
+// AI 坐庄时（真人当闲家的 AI 队友、全 AI 对局）闲家也用 S18：对 S19 庄家，随机牌 568 局闲家胜 213 → 221
+// （新赢/新输 14/6），录像牌 58 → 62。默认开，AI_S18_ALL=0 关闭。
+// S16 在 AI 坐庄时不启用（AI_S16_ALL=1 才开）：对 S19 庄家随机牌 213 → 193（40/60），对 AI 庄家四种风格也偏亏。
+const FEAT_S16_ALL = envFlag('AI_S16_ALL') === '1';
+const FEAT_S18_ALL = envFlag('AI_S18_ALL') !== '0';
 
 function canShareHands(state, viewerIdx) {
   if (state.config.gameMode !== 'san_da_yi' || state.phase !== 'PLAYING') return false;
   const dealer = state.sanDaYiTeams ? state.sanDaYiTeams.dealer : state.dealerIdx;
   return !!state.players[dealer].isHuman && viewerIdx !== dealer
     && state.players.every((p, seat) => seat === dealer || p.isHuman === false);
+}
+
+/** 三打一里这手牌是不是 AI 在坐庄（庄家座位不是真人） */
+function isAiDealer(state, seat) {
+  if (state.config.gameMode !== 'san_da_yi') return false;
+  const dealer = state.sanDaYiTeams ? state.sanDaYiTeams.dealer : state.dealerIdx;
+  return seat === dealer && !state.players[dealer].isHuman;
+}
+
+/** 三打一里是不是「AI 坐庄、这一家是 AI 闲家」——全 AI 对局和真人当闲家时的 AI 队友 */
+function isAiDealerTeam(state, seat) {
+  if (state.config.gameMode !== 'san_da_yi' || state.phase !== 'PLAYING') return false;
+  const dealer = state.sanDaYiTeams ? state.sanDaYiTeams.dealer : state.dealerIdx;
+  return seat !== dealer && !state.players[dealer].isHuman && !state.players[seat].isHuman;
 }
 
 /** 仅由公开历史决定开启时机、可读的门及精度；大甩牌也不能一墩解锁全部信息。 */
@@ -98,17 +129,23 @@ class SharedAttackStrategy extends GreedyStrategy {
   }
 
   decidePlay(state, playerIdx, rng) {
+    // S19：AI 坐庄，按真人庄家牌路模型出牌；模型不接手（只剩一手 / 异常）再走原来的贪心。
+    // this.imitateDealer：基准工具把庄家座位标成真人时用的实例开关（为了让闲家走真人当庄模式）
+    if (FEAT_S19 && (this.imitateDealer || isAiDealer(state, playerIdx))) {
+      const pick = dealerImitation(state, playerIdx);
+      if (pick) return pick;
+    }
     // S16 / S18 的适用范围按真实局面判一次（推演用的模拟局面里没有 isHuman 标记，判不出来）
-    const humanDealer = FEAT_S18 && canShareHands(state, playerIdx);
+    const humanDealer = canShareHands(state, playerIdx), aiDealerTeam = !humanDealer && isAiDealerTeam(state, playerIdx);
     const prev = this.humanDealerMode;
-    this.humanDealerMode = FEAT_S16 && canShareHands(state, playerIdx);
+    this.humanDealerMode = (FEAT_S16 && humanDealer) || (FEAT_S16_ALL && aiDealerTeam);
     try {
       const pick = super.decidePlay(state, playerIdx, rng);
       // S18：真人闲家牌路修正。模型只在领出上比线上准（跟牌 69.7% 对 70.7%），所以只在领出时用；
       // 庄家还有满分风险时不插手（线上的防满分收尾是一整套配合，tests/test-ai-suit-defense.js）。
       // 增强件：模型不接手时原样返回线上选择。
       const trick = state.currentTrick;
-      if (!humanDealer || (trick && trick.plays.length)) return pick;
+      if (!(FEAT_S18 && humanDealer || FEAT_S18_ALL && aiDealerTeam) || (trick && trick.plays.length)) return pick;
       const alt = attackerImitation(state, playerIdx, pick, S18_MARGIN);
       if (!alt) return pick;
       let risky = true; // 判不出满分风险就当有，不改
@@ -134,6 +171,14 @@ class SharedAttackStrategy extends GreedyStrategy {
     if (this._currentWinnerTeam(state, trick, state.trumpInfo, state.config) !== 1) return 0;
     if (this._wouldWin(state, trick, playerIdx, cards_, parseCombo(cards_, state.trumpInfo, state.config))) return 0;
     return S16_FEED * pts;
+  }
+
+  /** S19：AI 坐庄时按真人庄家模型埋底；张数或来源不对、任何异常，都用原来的埋法 */
+  decideBury(state, playerIdx, rng) {
+    const pick = super.decideBury(state, playerIdx, rng);
+    if (!FEAT_S19 || !FEAT_S19_BURY || !(this.imitateDealer || isAiDealer(state, playerIdx))) return pick;
+    const cards = dealerBuryImitation(state, playerIdx), hand = state.players[playerIdx].hand;
+    return cards && cards.length === pick.length && cards.every((c) => hand.includes(c)) ? cards : pick;
   }
 
   /**
@@ -279,4 +324,4 @@ class SharedAttackStrategy extends GreedyStrategy {
   }
 }
 
-module.exports = { SharedAttackStrategy, canShareHands, readingProgress };
+module.exports = { SharedAttackStrategy, canShareHands, readingProgress, isAiDealer, isAiDealerTeam };

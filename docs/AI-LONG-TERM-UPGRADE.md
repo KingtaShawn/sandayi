@@ -1164,3 +1164,60 @@ randT 的「效果」全部来自代打变多的局（错位后庄家座位由 A
 ### 工具
 
 `tools/human-imitation.js`（庄家侧模仿：`train [--folds 5] [--hidden 24] [--epochs 200] [--noai] [--only A|B] [--split k/n] [--out …]`、`calibrate [--workers 6] [--model …] [--dump …]`、`weights`）、`tools/human-dealer-features.js`（庄家侧特征实现，不进 bundle）、`tools/attacker-imitation.js`（闲家侧模仿：`train [--folds 5] [--hidden 16] [--epochs 300] [--out …]`、`export-weights [--model …]`、`bench [--margin 0,2.5,4] [--workers 6]`）、`tools/human-like-bench.js`（对模仿庄家的同牌对照：`--variants "名:开关=值;名:knob=pair=4;名:imit=M / imit=-M / wrap=M" [--count 284] [--seed-start 300001] [--workers 6] [--model 陪练庄家模型] [--attacker-model 外挂模型] [--dump …]`）、模型文件 `tools/human-dealer-model.json`、`tools/human-dealer-model-light.json`、`tools/human-attacker-model.json`。进 bundle 的是 `miniprogram/ai/attacker-imitation-model.js` 和 `attacker-imitation-weights.js`（S18）。
+
+## S19：AI 庄家改用真人庄家模型；AI 坐庄时闲家也用 S18（2026-12-18）
+
+上一节末尾留给用户决定的事，用户回复：「那必须的，我要全面提升 AI 玩家的能力啊，AI 庄家也要提升，并且需要 AI 玩家自己对战能力也提升」。本节把庄家模型产品化（S19），并让 AI 坐庄时的闲家也用上 S18。叫牌仍按用户之前的决定没动。
+
+### 1. 庄家模型产品化（`miniprogram/ai/dealer-imitation-model.js`）
+
+特征、前向、选牌、埋底从 `tools/human-dealer-features.js` / `tools/human-imitation.js` 搬进产品模块，训练工具改为引用产品模块（2159 个真人庄家决策上特征逐项相同、模型打分逐位相同），`human-imitation.js` 加 `export-weights`。候选改在庄家的公开决策视图上枚举——和上一节闲家侧是同一个泄漏，而且庄家侧重得多：2159 个决策里有 257 个（12%）的候选和引擎真值不同，42 个决策真人甩的牌按公开信息不保证成立。真人爱甩牌，之前的陪练庄家是靠真值才知道哪些甩牌成立的。
+
+按公开视图重新训练（2347 个决策，另有 3 个真人的选择不在候选里、跳过）：交叉验证 62.7%（领出 51.3%、跟牌 75.2%）对 AI 庄家 49.9%（41.5%、59.0%），随机 23.7%。强度没掉：对当前 AI 闲家（真人当庄模式，142 副牌）102.7 / 成庄 83（埋底照录像）、101.2 / 86（模型自己埋底）。
+
+### 2. 接入（`strategy-shared.js`）
+
+- `decidePlay`：庄家座位不是真人（真人当闲家时的 AI 庄家、全 AI 对局）→ 先让模型选，模型不接手（只剩一手 / 异常）再走贪心。
+- `decideBury`：同样的条件下按埋底模型埋（副牌逐张打分取最该埋的 8 张；张数或来源不对就用原来的）。
+- 简单难度的 AI 不走这个类，不变。真人独自坐庄时 S19 不生效。
+- `AI_S19=0` 关闭；`AI_S19_BURY=0` 只换出牌。
+- 基准的默认陪练庄家从此走产品路径，和游戏里的 AI 庄家是同一个模型。
+
+### 3. AI 庄家强了多少
+
+全 AI 对局（`tools/human-like-bench.js --all-ai`，426 局 = 142 录像 + 284 随机，闲家相同）：
+
+| AI 庄家 | 场均 | 成庄 | 闲家胜 |
+| --- | --- | --- | --- |
+| 原来的 AI 庄家（S19 关） | 87.4 | 202 | 224 |
+| 真人模型出牌 + 模型埋底 | 101.8 | 265 | 161 |
+| 真人模型出牌 + 原来的埋底 | 99.7 | 269 | 157 |
+
+开对关：庄分 +14.45 ± 3.41（261 局多拿 / 129 局少拿）；只看随机牌 284 局：成庄 136 → 181、闲家胜 148 → 103。埋底两种口径打平（模型多 3.13 ± 3.47 分，成庄 181 对 185），取模型：它和出牌模型是同一批数据学的，真人的埋底（留分对、中后段兑现）本来就是其牌路的一部分。对有共读的闲家（真人当庄模式）：AI 庄家 86.2 / 64 → 101~103 / 83~86。
+
+### 4. AI 坐庄时的闲家
+
+新增 `AI_S18_ALL`（AI 坐庄、这家是 AI 闲家时 S18 也生效）和 `AI_S16_ALL`。全 AI 对局对 S19 庄家，两组各 426 局：
+
+| 闲家 | 第一组闲家胜 | 第二组闲家胜 | 新赢 / 新输（两组合计） |
+| --- | --- | --- | --- |
+| 现在的（S18 只在真人坐庄时开） | 161 | 168 | — |
+| + S18 | 169 | 176 | 26 / 10 |
+| + S16 | 160 | 159 | 72 / 82 |
+| + S18 + S16 | 158 | 163 | 78 / 86 |
+
+S18 默认打开：随机牌 568 局闲家胜 213 → 221（14 / 6），录像牌两组都是 58 → 62。S16 不开：随机牌 213 → 193（40 / 60）。
+
+### 5. 真人坐庄模式的回归
+
+陪练庄家换成重新训练的之后，S18（真人坐庄时）对它三组是 +0 / +3 / +5 局，庄分每组都略降（随机牌 −0.39 ± 1.07、−0.58 ± 1.05、−1.85 ± 0.96）；对旧的陪练庄家是 +9 / +11 / +4。合起来是 +1 个百分点上下的小改进，效果随对手版本波动。上一节 S18 的验证数字是对带泄漏的旧陪练庄家量的，这里一并更正。
+
+### 6. 对玩家的含义
+
+- 真人当闲家时会明显变难：AI 庄家从场均 87 分、闲家胜率 53% 变成场均 102 分、闲家胜率 38%~40%（全 AI 对局的数字；真人自己出手会比 AI 队友好一些）。简单难度仍是原来的 AI 庄家。
+- 真人独自坐庄时没有变化。
+- AI 庄家每手决策平均 0.8 ms（最慢 6.5 ms），比原来的贪心快。
+
+### 工具
+
+`tools/human-imitation.js`（`train` / `export-weights` / `weights` / `calibrate`；`imitationDealer(model, opts)` 缺省走产品路径——`model` 为空或带 `product` 标记，别的模型文件走外挂）、`tools/human-like-bench.js`（新增 `--all-ai` 全 AI 对局、`--dealer-flags "AI_S19=0,…"` 给庄家策略带开关；不给 `--model` 时陪练庄家 = 产品路径）、`tools/human-style-calibrate.js` 的 `playGame(…, { allAI })`。`tools/human-dealer-features.js` 并入产品模块后删除。进 bundle 的是 `miniprogram/ai/dealer-imitation-model.js` 和 `dealer-imitation-weights.js`（约 30 KB）。回归：`tests/test-ai-dealer-imitation.js` 5 个用例（只在 AI 坐庄时生效、埋底合法、不读闲家手牌、全 AI 整局、bundle 一致、S16 在 AI 坐庄时默认不开）；`node tests/run-tests.js` 606/606。
