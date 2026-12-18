@@ -3,13 +3,18 @@
  * 同牌对照地评测 AI 闲家的改动。不依赖录像续打，没有锚定偏差；庄家每一手都由模仿模型自己决定。
  *
  * 牌局来源：
- *   录像里的 142 副真人当庄的牌（合同、主牌照录像；默认埋底也照录像，--own-bury 改由模仿模型埋）；
- *   --count N 再加 N 副随机牌（叫分、选主走 AI，埋底由模仿模型）。
- * 参照 = 当前线上闲家（SharedAttackStrategy，真人当庄模式）；候选 = 改动后的闲家。
+ *   录像里的 142 副真人当庄的牌（合同、主牌照录像；默认埋底也照录像，--own-bury 改由庄家策略埋）；
+ *   --count N 再加 N 副随机牌（叫分、选主走 AI，埋底由庄家策略）。
+ * 陪练庄家默认走产品路径（S19：AI 坐庄时按真人庄家模型出牌和埋底）；--model 给别的模型文件则外挂它。
+ * 两种局面：默认「真人当庄模式」（庄家座位标成真人，闲家走线上的受限共读）；--all-ai「全 AI 对局」（四家都是 AI，
+ * 闲家没有共读，S16 / S18 只在 AI_S16_ALL / AI_S18_ALL 开着时生效）——真人当闲家时 AI 队友面对的就是这种局面。
+ * 参照 = 当前线上闲家；候选 = 改动后的闲家。
  *
  * 用法：
  *   node tools/human-like-bench.js --variants "名:AI_S9=0,AI_S8=0;名2:knob=pair=4,single=-4;名3:AI_WIN_OBJECTIVE=all" [--workers 6]
- *        [--count 0] [--seed-start 300001] [--own-bury] [--model tools/human-dealer-model.json] [--attacker-model tools/human-attacker-model.json] [--dump <json>]
+ *        [--count 0] [--seed-start 300001] [--own-bury] [--model tools/human-dealer-model.json] [--dealer-flags "AI_S19_BURY=0"]
+ *        [--all-ai] [--attacker-model tools/human-attacker-model.json] [--dump <json>]
+ *   要量庄家侧的改动（S19 开 / 关、埋底用不用模型）：跑两遍、只改 --dealer-flags，比较参照行；两遍的闲家和牌都相同。
  *   变体的值是逗号分隔的 开关=值；特殊键 knob=… 给闲家领出按类别加减固定分（pair / single / A / trump / tsingle / tpair）；
  *   特殊键 imit=M → 「真人闲家牌路」修正（S18，tools/attacker-imitation.js 用真人当闲家的 45 局训练）的阈值改成 M
  *   （走产品路径；参照自带 S18，默认阈值 4）；imit=-M → 对照：产品里的 S18 关掉，外挂在「模型领先超过 M」的
@@ -93,11 +98,12 @@ function makeAttacker(spec) {
   return ai;
 }
 
-/** 一局：参照闲家 + 各候选闲家，对同一个模仿庄家（确定性：取最大） */
-function playVariants(start, seed, model, specs) {
+/** 一局：参照闲家 + 各候选闲家，对同一个陪练庄家（确定性：取最大）。opts.allAI / opts.dealerFlags 见 runRange */
+function playVariants(start, seed, model, specs, opts = {}) {
   const res = {};
-  res.reference = cal.playGame(start, seed, imitationDealer(model), makeAttacker({}));
-  specs.forEach((spec, i) => { res[`v${i}`] = cal.playGame(start, seed, imitationDealer(model), makeAttacker(spec)); });
+  const mode = { allAI: !!opts.allAI, dealerFlags: opts.dealerFlags || {} };
+  res.reference = cal.playGame(start, seed, imitationDealer(model, { flags: mode.dealerFlags }), makeAttacker({}), mode);
+  specs.forEach((spec, i) => { res[`v${i}`] = cal.playGame(start, seed, imitationDealer(model, { flags: mode.dealerFlags }), makeAttacker(spec), mode); });
   return res;
 }
 
@@ -114,19 +120,21 @@ function recordedStarts() {
   return out;
 }
 
-function runRange(deals, model, specs, ownBury) {
+function runRange(deals, model, specs, ownBury, opts = {}) {
+  const mode = { allAI: !!opts.allAI, dealerFlags: opts.dealerFlags || {} };
   return deals.map((d) => {
     let st = d.start;
     if (!st) {
-      // 随机牌：叫分 / 选主走 AI，埋底由模仿模型
-      st = arena.prepare(d.scenario, imitationDealer(model), imitationDealer(model));
+      // 随机牌：叫分 / 选主走 AI，埋底由庄家策略（模仿模型 / 产品的 S19）
+      const prep = imitationDealer(model, { flags: mode.dealerFlags });
+      st = arena.prepare(d.scenario, prep, prep);
     } else if (ownBury) {
-      const dealer = imitationDealer(model);
+      const dealer = imitationDealer(model, { flags: mode.dealerFlags });
       const cards = dealer.decideBury(d.ownBury, d.ownBury.dealerIdx, null);
       const hand = d.ownBury.players[d.ownBury.dealerIdx].hand;
       st = transition(d.ownBury, { type: 'BURY', playerIdx: d.ownBury.dealerIdx, cards: cards.map((c) => hand.find((x) => x.id === c.id)), ts: 0 });
     }
-    return { id: d.id, contract: st.contractScore, res: playVariants(st, d.seed, model, specs) };
+    return { id: d.id, contract: st.contractScore, res: playVariants(st, d.seed, model, specs, mode) };
   });
 }
 
@@ -145,13 +153,19 @@ function report(rows, specs) {
 
 if (!isMainThread && workerData && workerData.task === 'bench') {
   ATTACKER_MODEL_FILE = workerData.attackerModelFile || ATTACKER_MODEL_FILE; // 线程里看不到主线程改过的模块变量
-  parentPort.postMessage(runRange(workerData.deals, workerData.model, workerData.specs, workerData.ownBury));
+  parentPort.postMessage(runRange(workerData.deals, workerData.model, workerData.specs, workerData.ownBury, workerData.opts));
 } else if (require.main === module) {
   const args = process.argv.slice(2), get = (name, fallback) => (args.includes(name) ? args[args.indexOf(name) + 1] : fallback);
   const specs = parseVariants(get('--variants', ''));
-  const modelFile = path.resolve(get('--model', path.join(ROOT, 'tools/human-dealer-model.json')));
+  // 不给 --model：陪练庄家走产品路径（S19）；--dealer-flags "AI_S19_BURY=0,…" 给庄家策略带开关
+  const modelFile = get('--model', '');
+  const dealerFlags = {};
+  String(get('--dealer-flags', '')).split(',').map((x) => x.trim()).filter(Boolean).forEach((kv) => {
+    const j = kv.indexOf('='); if (j > 0) dealerFlags[kv.slice(0, j)] = kv.slice(j + 1);
+  });
+  const model = modelFile ? JSON.parse(fs.readFileSync(path.resolve(modelFile), 'utf8')) : { product: true };
+  const opts = { allAI: args.includes('--all-ai'), dealerFlags };
   ATTACKER_MODEL_FILE = path.resolve(get('--attacker-model', ATTACKER_MODEL_FILE));
-  const model = JSON.parse(fs.readFileSync(modelFile, 'utf8'));
   const workers = Number(get('--workers', 6)), count = Number(get('--count', 0)), seedStart = Number(get('--seed-start', 300001)), ownBury = args.includes('--own-bury');
   const deals = recordedStarts().map((d, i) => ({ ...d, seed: 1000 + i }));
   arena.scenarios(count, seedStart).forEach((sc, i) => deals.push({ id: `random-${sc.seed}`, scenario: sc, seed: 5000 + i, start: null }));
@@ -159,12 +173,12 @@ if (!isMainThread && workerData && workerData.task === 'bench') {
   deals.forEach((d, i) => chunks[i % workers].push(d));
   const t0 = Date.now();
   Promise.all(chunks.map((part) => new Promise((resolve, reject) => {
-    const w = new Worker(__filename, { workerData: { task: 'bench', deals: part, model, specs, ownBury, attackerModelFile: ATTACKER_MODEL_FILE } });
+    const w = new Worker(__filename, { workerData: { task: 'bench', deals: part, model, specs, ownBury, attackerModelFile: ATTACKER_MODEL_FILE, opts } });
     w.on('message', resolve);
     w.on('error', reject);
   }))).then((parts) => {
     const rows = parts.flat();
-    console.log(`模仿庄家 = ${path.basename(modelFile)}（取最大）；${deals.length - count} 副录像牌 + ${count} 副随机牌；${ownBury ? '埋底由模型' : '录像牌埋底照录像'}；耗时 ${((Date.now() - t0) / 60000).toFixed(1)} 分钟`);
+    console.log(`陪练庄家 = ${modelFile ? path.basename(modelFile) : '产品路径（S19）'}${Object.keys(dealerFlags).length ? '，开关 ' + JSON.stringify(dealerFlags) : ''}；${opts.allAI ? '全 AI 对局' : '真人当庄模式'}；${deals.length - count} 副录像牌 + ${count} 副随机牌；${ownBury ? '埋底由庄家策略' : '录像牌埋底照录像'}；耗时 ${((Date.now() - t0) / 60000).toFixed(1)} 分钟`);
     console.log(report(rows, specs));
     if (args.includes('--dump')) fs.writeFileSync(path.resolve(args[args.indexOf('--dump') + 1]), JSON.stringify({ specs, rows }));
   }).catch((e) => { console.error(e); process.exitCode = 1; });

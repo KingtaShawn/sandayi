@@ -58,10 +58,10 @@ function toStates(rec) {
   return null;
 }
 
-/** 打完一局。庄家座位标成真人 → 闲家走线上真人当庄模式（受限共读） */
-function playGame(start, seed, dealer, attacker) {
+/** 打完一局。庄家座位标成真人 → 闲家走线上真人当庄模式（受限共读）；opts.allAI：四家都是 AI（全 AI 对局） */
+function playGame(start, seed, dealer, attacker, opts = {}) {
   let st = structuredClone(start);
-  st.players.forEach((p, seat) => { p.isHuman = seat === st.dealerIdx; });
+  st.players.forEach((p, seat) => { p.isHuman = opts.allAI ? false : seat === st.dealerIdx; });
   const decide = dealer.decidePlay, leadClasses = [];
   let dealerLeads = 0, dealerLeadWins = 0;
   // 庄家墩内分的来源：自己的主/副牌分，闲家喂的主/副牌分

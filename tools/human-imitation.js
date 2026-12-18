@@ -10,7 +10,7 @@
  * 模型也可以直接当庄家去打，用来校准「像不像真人」（calibrate 子命令）——校准结果：模型自己当庄家
  * 对当前 AI 闲家场均 99~103 分、成庄 83~88 / 142，与真人（98.6 / 81）同级，远强于 AI 庄家（86.2 / 64）。
  * 所以它也当「真人级代理庄家」用（tools/human-like-bench.js），闲家的改动在无录像偏差的对手上做 A/B。
- * 特征提取在 tools/human-dealer-features.js。
+ * 特征提取和前向在产品模块 miniprogram/ai/dealer-imitation-model.js（S19），训练和线上用同一份。
  *
  * 注意：陪练庄家和被测闲家如果用了同一个数据训出来的两个模型（例如把这里的轻量模型放进闲家推演当对手，
  * 2026-12-17 试过的 S17），两者「脾气相通」会凭空造出效果；这类改动必须让两个模型用不重叠的牌局各训一个再验。
@@ -20,6 +20,7 @@
  *     （--noai：不用「AI 打分 / AI 选择」两项特征，训练轻量模型；--only A|B 只学一位玩家；--split k/n 只学固定洗牌后的第 k 份牌局）
  *   node tools/human-imitation.js calibrate [--workers 6] [--model tools/human-dealer-model.json] [--dump <json>]
  *   node tools/human-imitation.js weights   [--model …]
+ *   node tools/human-imitation.js export-weights [--model …]（把模型写成 miniprogram/ai/dealer-imitation-weights.js，全精度）
  */
 'use strict';
 
@@ -35,8 +36,8 @@ const { legalMoves, validatePlay } = require('../miniprogram/engine/validate');
 const { domainOf, pointsOf, parseCombo, strengthInDomain } = require('../miniprogram/engine/combo');
 const { buildDeck } = require('../miniprogram/engine/deck');
 const { createRng } = require('../miniprogram/utils/random');
-const { GreedyStrategy } = require('../miniprogram/ai/strategy-greedy');
-const HM = require('./human-dealer-features');
+const DM = require('../miniprogram/ai/dealer-imitation-model');
+const PRODUCT_MODEL = require('../miniprogram/ai/dealer-imitation-weights');
 
 const ENV_PATCH = /function envFlag\(name\) \{[\s\S]*?\n\}/;
 
@@ -57,38 +58,21 @@ function loadShared(flags) {
   return sMod.exports.SharedAttackStrategy;
 }
 
-/* =============================== 特征：实现在 tools/human-dealer-features.js（训练和校准共用；不进 bundle） =============================== */
+/* =============================== 特征和前向：实现在产品模块 ai/dealer-imitation-model.js，训练和线上用同一份 =============================== */
 
-const CAND = HM.CAND, CTX = HM.CTX, CAND_DIM = HM.CAND_DIM, CTX_DIM = HM.CTX_DIM, D = HM.D;
-const BASE = new GreedyStrategy('normal');
+const CAND = DM.CAND, CTX = DM.CTX, CAND_DIM = DM.CAND_DIM, CTX_DIM = DM.CTX_DIM, D = DM.D;
 const isTrumpCard = (c, ti) => domainOf(c, ti) === 'TRUMP';
-const clip = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
-const cardKey = (cs) => cs.map((c) => c.id).sort().join(',');
+const cardKey = DM.cardKey;
 const cardsOf = (st, seat, ids) => ids.map((id) => st.players[seat].hand.find((c) => c.id === id));
-const decisionInfo = (state, seat) => HM.decisionInfo(BASE, state, seat);
-const candidateFeatures = (state, seat, cs, info, aiScore, aiPick) => HM.candidateFeatures(BASE, state, seat, cs, info, aiScore, aiPick);
-const contextFeatures = (state, seat, info) => HM.contextFeatures(state, seat, info);
+const decisionInfo = (state, seat) => DM.decisionInfo(state, seat);
+const candidateFeatures = (...a) => DM.candidateFeatures(...a);
+const contextFeatures = (...a) => DM.contextFeatures(...a);
 
 /**
- * 某个局面下全部合法出法：候选特征、局面特征、AI 会选的下标。
- * opts.light：轻量模式——不算 AI 打分 / AI 选择（两项特征置 0），给推演里的庄家座位用（那里算不起 AI 打分）；
- * opts.legal：调用方已经枚举好的合法出法。
+ * 某个局面下全部合法出法：候选特征、局面特征、AI 会选的下标。不给 opts.legal 时在庄家的公开决策视图上枚举；
+ * opts.light：轻量模式——不算 AI 打分 / AI 选择（两项特征置 0），给推演里用的小模型训练用。
  */
-function featurize(state, seat, opts = {}) {
-  const info = decisionInfo(state, seat);
-  const legal = opts.legal || legalMoves(state, seat);
-  if (!legal.length) return null;
-  const isLead = !state.currentTrick || state.currentTrick.plays.length === 0;
-  let scores;
-  if (opts.light) scores = legal.map(() => 0);
-  else {
-    const ctxAI = BASE._buildCtx(state, seat);
-    scores = legal.map((cs) => (isLead ? BASE._scoreLeadSdy(state, seat, cs, ctxAI) : BASE._scoreFollow(state, seat, cs, ctxAI)));
-  }
-  const aiBest = opts.light ? -1 : scores.indexOf(Math.max(...scores));
-  return { legal, aiBest, info, isLead, ctx: contextFeatures(state, seat, info),
-    cand: legal.map((cs, j) => candidateFeatures(state, seat, cs, info, scores[j], j === aiBest)) };
-}
+const featurize = (state, seat, opts = {}) => DM.featurize(state, seat, opts);
 
 /** 第 i 个候选的网络输入（候选特征 + 局面特征）写进 Z 的 off 位置 */
 function inputOf(fts, i, Z, off) {
@@ -107,23 +91,8 @@ function makeNet(hidden, rand) {
 const zeroNet = (hidden) => ({ hidden, W1: new Float64Array(hidden * D), b1: new Float64Array(hidden), W2: new Float64Array(hidden), b2: new Float64Array(1) });
 const copyNet = (a) => ({ hidden: a.hidden, W1: a.W1.slice(), b1: a.b1.slice(), W2: a.W2.slice(), b2: a.b2.slice() });
 
-/** Z：n 个候选的输入（每个 D 维，按候选连续存放）→ 隐层与 logit */
-function netForward(net, Z, n) {
-  const H = net.hidden, h = new Float64Array(n * H), u = new Float64Array(n);
-  for (let i = 0; i < n; i++) {
-    const off = i * D;
-    for (let j = 0; j < H; j++) {
-      let a = net.b1[j];
-      const wo = j * D;
-      for (let d = 0; d < D; d++) a += net.W1[wo + d] * Z[off + d];
-      a = Math.tanh(a);
-      h[i * H + j] = a;
-      u[i] += net.W2[j] * a;
-    }
-    u[i] += net.b2[0];
-  }
-  return { h, u };
-}
+/** Z：n 个候选的输入（每个 D 维，按候选连续存放）→ 隐层与 logit。实现在产品模块；训练的反向传播仍在下面 */
+const netForward = DM.netForward;
 function netBackward(net, Z, n, h, g, G) {
   const H = net.hidden;
   for (let i = 0; i < n; i++) {
@@ -276,22 +245,8 @@ function collectDecisions(light = false, only = null, split = null) {
 
 /* =============================== 埋底模型（逐张逻辑回归） =============================== */
 
-const BURY = ['带分', '与手里同牌成对', '三门以上同牌', '该门长度', '牌力', '该门顶张', '该门总分', '该门没有更大的未见牌'];
-function buryFeatures(hand, c, ti, cfg) {
-  const dom = domainOf(c, ti), s = strengthInDomain(c, ti);
-  const same = hand.filter((h) => h.suit === c.suit && h.rank === c.rank).length;
-  const inSuit = hand.filter((h) => domainOf(h, ti) === dom);
-  return [
-    pointsOf([c], cfg) / 10,
-    same >= 2 ? 1 : 0,
-    same >= 3 ? 1 : 0,
-    inSuit.length / 12,
-    clip((s - 3) / 12, 0, 1),
-    inSuit.every((h) => strengthInDomain(h, ti) <= s) ? 1 : 0,
-    inSuit.reduce((n, h) => n + pointsOf([h], cfg), 0) / 30,
-    inSuit.some((h) => strengthInDomain(h, ti) > s) ? 0 : 1
-  ];
-}
+const BURY = DM.BURY;
+const buryFeatures = DM.buryFeatures;
 function collectBury() {
   const out = [];
   for (const f of listFiles()) {
@@ -340,18 +295,8 @@ function trainBury(set) {
   }
   return { w: Array.from(w).map((x) => Math.round(x * 1000) / 1000), b: Math.round(b * 1000) / 1000 };
 }
-/** 按埋底模型埋 8 张：副牌里最该埋的优先；副牌不够时补最小的主 */
-function buryByModel(state, seat, model) {
-  const hand = state.players[seat].hand, ti = state.trumpInfo, cfg = state.config, need = cfg.bottomCards;
-  const side = hand.filter((c) => !isTrumpCard(c, ti))
-    .map((c) => ({ c, z: buryScore(model, buryFeatures(hand, c, ti, cfg)) })).sort((a, b) => b.z - a.z).map((e) => e.c);
-  const out = side.slice(0, need);
-  if (out.length < need) {
-    const tr = hand.filter((c) => isTrumpCard(c, ti)).sort((a, b) => strengthInDomain(a, ti) - strengthInDomain(b, ti));
-    for (const c of tr) { if (out.length >= need) break; out.push(c); }
-  }
-  return out;
-}
+/** 按埋底模型埋 8 张：副牌里最该埋的优先；副牌不够时补最小的主（实现在产品模块） */
+const buryByModel = (state, seat, bury) => DM.buryByModel(state, seat, bury);
 
 /* =============================== 模仿庄家 =============================== */
 
@@ -360,15 +305,20 @@ function modelToNet(model) {
 }
 const saveNet = (net) => ({ hidden: net.hidden, W1: Array.from(net.W1), b1: Array.from(net.b1), W2: Array.from(net.W2), b2: net.b2[0] });
 
-/** 按模型出牌的庄家：每个合法出法算一遍 logit，取最大（或按 softmax 抽样） */
+/**
+ * 按真人模型出牌的庄家。model 为空或带 product 标记时走产品路径（strategy-shared.js 的 S19：出牌和埋底都用产品权重）；
+ * 否则外挂给定模型（换权重、轻量模型的实验用），口径和产品一致：候选在公开决策视图上枚举、取最大。
+ * opts.sample：按 softmax 抽样。
+ */
 function imitationDealer(model, opts = {}) {
-  const ai = new (loadShared())('normal');
+  const ai = new (loadShared(opts.flags || {}))('normal');
+  if (!model || model.product || model === PRODUCT_MODEL) { ai.imitateDealer = true; return ai; }
   const net = modelToNet(model), basePlay = ai.decidePlay.bind(ai);
   ai.decidePlay = (state, seat, rng) => {
     try {
-      const legal = legalMoves(state, seat);
-      if (legal.length <= 1) return legal[0];
-      const fts = featurize(state, seat, { light: !!model.light }), n = fts.legal.length, Z = new Float64Array(n * D);
+      const fts = featurize(state, seat, { light: !!model.light });
+      if (!fts || fts.legal.length <= 1) return basePlay(state, seat, rng);
+      const n = fts.legal.length, Z = new Float64Array(n * D);
       for (let i = 0; i < n; i++) inputOf(fts, i, Z, i * D);
       const { u } = netForward(net, Z, n);
       let pick = 0;
@@ -381,7 +331,7 @@ function imitationDealer(model, opts = {}) {
         for (let i = 1; i < n; i++) if (u[i] > u[pick]) pick = i;
       }
       const cards = fts.legal[pick];
-      return validatePlay(state, seat, cards).ok ? cards : basePlay(state, seat, rng);
+      return validatePlay(fts.view, seat, cards).ok ? cards : basePlay(state, seat, rng);
     } catch (e) {
       return basePlay(state, seat, rng);
     }
@@ -516,6 +466,37 @@ function cmdWeights(args) {
   for (const r of rows) console.log(`  ${r.kind} ${r.n.padEnd(14, '　')} ${r.v >= 0 ? '+' : ''}${r.v.toFixed(2)}   （样本 ${r.c}）`);
 }
 
+/** 把模型写成产品权重文件（出牌网络 + 埋底逐张权重）。数字用 JS 的往返表示写出，不取整 */
+function cmdExportWeights(args) {
+  const get = (name, fallback) => (args.includes(name) ? args[args.indexOf(name) + 1] : fallback);
+  const modelFile = path.resolve(get('--model', path.join(ROOT, 'tools/human-dealer-model.json')));
+  const m = JSON.parse(fs.readFileSync(modelFile, 'utf8'));
+  if (m.light) throw new Error('轻量模型（--noai 训练的）特征口径不同，不能当产品权重');
+  if (m.CAND.join() !== CAND.join() || m.CTX.join() !== CTX.join() || !m.bury) throw new Error('模型的特征名单和产品模块不一致，需要先重新训练');
+  const text = [
+    '/**',
+    ' * ai/dealer-imitation-weights.js —— 真人庄家牌路模型的权重（自动生成，请勿手改）。',
+    ' * 重新生成：node tools/human-imitation.js train，再 export-weights',
+    ` * 训练数据：replay-data 里真人当庄的 ${listFiles().length} 个完整局（${CAND_DIM} 项候选特征 + ${CTX_DIM} 项局面特征，隐层 ${m.hidden}；埋底是逐张打分的 ${BURY.length} 项权重）。`,
+    ' * 被 ai/dealer-imitation-model.js（S19）使用。',
+    ' */',
+    "'use strict';",
+    '',
+    'module.exports = {',
+    `  hidden: ${m.hidden},`,
+    `  W1: ${JSON.stringify(m.W1)},`,
+    `  b1: ${JSON.stringify(m.b1)},`,
+    `  W2: ${JSON.stringify(m.W2)},`,
+    `  b2: ${JSON.stringify(m.b2)},`,
+    `  bury: { w: ${JSON.stringify(m.bury.w)}, b: ${JSON.stringify(m.bury.b)} },`,
+    '};',
+    ''
+  ].join('\n');
+  const out = path.join(ROOT, 'miniprogram/ai/dealer-imitation-weights.js');
+  fs.writeFileSync(out, text);
+  console.log(`已写 ${path.relative(ROOT, out)}（${Buffer.byteLength(text)} 字节；来自 ${path.relative(ROOT, modelFile)}）`);
+}
+
 function cmdCalibrate(args) {
   const get = (name, fallback) => (args.includes(name) ? args[args.indexOf(name) + 1] : fallback);
   const model = JSON.parse(fs.readFileSync(path.resolve(get('--model', path.join(ROOT, 'tools/human-dealer-model.json'))), 'utf8'));
@@ -549,5 +530,6 @@ if (require.main === module && isMainThread) {
   if (args[0] === 'train') cmdTrain(args);
   else if (args[0] === 'weights') cmdWeights(args);
   else if (args[0] === 'calibrate') cmdCalibrate(args);
+  else if (args[0] === 'export-weights') cmdExportWeights(args);
   else console.log('用法：train | calibrate | weights（见文件头）');
 }
