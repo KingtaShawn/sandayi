@@ -11,6 +11,7 @@ const { domainOf } = require('../miniprogram/engine/combo');
 const { validatePlay } = require('../miniprogram/engine/validate');
 const { transition } = require('../miniprogram/core/statemachine');
 const { prepare, dealerProfile } = require('../tools/ai-arena');
+const { loadShared } = require('../tools/human-imitation');
 const FILE = path.resolve(__dirname, '../miniprogram/ai/strategy-greedy.js');
 
 function position(seed = 47001, direction = 'counterclockwise') {
@@ -66,7 +67,8 @@ test('共享只用于真人独自坐庄；真人闲家、全AI、升级与多人
 });
 
 test('开局零共享：隐藏所有其他手牌和底牌仍与普通AI逐牌相同', () => {
-  const st = position(), seat = actor(st), ai = new SharedAttackStrategy();
+  // S21（缺省开）在这一帧会先出没出过的 ♣ 的 ♣A，那是另一条规则；这里量的是共读，所以关掉 S21 再和普通贪心比
+  const st = position(), seat = actor(st), ai = new (loadShared({ AI_S21: '0' }))();
   const expected = new GreedyStrategy().decidePlay(st, seat);
   const reads = seal(st, [0, 1, 2, 3].filter((s) => s !== seat));
   assert.deepEqual(ai.decidePlay(st, seat), expected);
@@ -278,7 +280,9 @@ function loadWith(env, file) {
 
 test('S18：真人独自坐庄时（以及 AI 坐庄、这家是 AI 闲家时），模型分最高的出法明显更像真人才改；真人当闲家自己出手、关闭开关、调高阈值都不改', () => {
   // 47003 这局第 52 步：线上闲家领 ♥10 单张，真人模型明显更愿意领 ♥10 对（领先 5.96：阈值 4 改，6 不改）
-  const ai = new SharedAttackStrategy(), st = frameAt(47003, 52), base = basePick(ai, st, true);
+  // S21（缺省开）在这一帧会先出没出过的 ♥ 的 ♥A、不交给 S18；这条用例量的是 S18，所以关掉 S21
+  //（loadWith 只重载 strategy-shared.js，管不到 strategy-greedy.js 里的 S21，这里用 loadShared 两份一起带开关）
+  const ai = new (loadShared({ AI_S21: '0' }))(), st = frameAt(47003, 52), base = basePick(ai, st, true);
   const pick = AM.attackerImitation(st, st.turnIdx, base, 4);
   assert.ok(pick && keyOf(pick) !== keyOf(base), '领先超过 4 应改牌');
   assert.equal(validatePlay(st, st.turnIdx, pick).ok, true, '改出来的必须是合法出法');
@@ -310,9 +314,9 @@ test('S18：真人独自坐庄时（以及 AI 坐庄、这家是 AI 闲家时）
   assert.equal(isAiDealerTeam(mine, mine.turnIdx), false);
   assert.deepEqual(ai.decidePlay(mine, mine.turnIdx), basePick(ai, mine, false), '真人自己出手的位置不走 S18');
 
-  assert.deepEqual(new (loadWith({ AI_S18: '0' }, file))().decidePlay(st, st.turnIdx), base, 'AI_S18=0 关闭');
-  assert.deepEqual(new (loadWith({ AI_S18_MARGIN: '6' }, file))().decidePlay(st, st.turnIdx), base, 'AI_S18_MARGIN 调高阈值后不改');
-  assert.deepEqual(new (loadWith({ AI_S18_MARGIN: '2.5' }, file))().decidePlay(st, st.turnIdx), pick, 'AI_S18_MARGIN 调低阈值仍然改');
+  assert.deepEqual(new (loadShared({ AI_S18: '0', AI_S21: '0' }))().decidePlay(st, st.turnIdx), base, 'AI_S18=0 关闭');
+  assert.deepEqual(new (loadShared({ AI_S18_MARGIN: '6', AI_S21: '0' }))().decidePlay(st, st.turnIdx), base, 'AI_S18_MARGIN 调高阈值后不改');
+  assert.deepEqual(new (loadShared({ AI_S18_MARGIN: '2.5', AI_S21: '0' }))().decidePlay(st, st.turnIdx), pick, 'AI_S18_MARGIN 调低阈值仍然改');
 });
 
 test('S18：模型只看这家自己能知道的信息（候选在公开决策视图上枚举，甩牌不查别人的真实手牌）；特征维度和权重对得上', () => {

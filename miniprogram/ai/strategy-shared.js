@@ -61,6 +61,8 @@ const { dealerImitation, dealerBuryImitation } = require('./dealer-imitation-mod
 // S16 在 AI 坐庄时不启用（AI_S16_ALL=1 才开）：对 S19 庄家随机牌 213 → 193（40/60），对 AI 庄家四种风格也偏亏。
 const FEAT_S16_ALL = envFlag('AI_S16_ALL') === '1';
 const FEAT_S18_ALL = envFlag('AI_S18_ALL') !== '0';
+// S21（默认开，AI_S21=0 关）：它自己定的领出（出 A 形态的 A、换牌形态的探子单张，见 strategy-greedy.js）不交给 S18 改写。
+const FEAT_S21_S18 = envFlag('AI_S21_S18') !== '0';
 
 function canShareHands(state, viewerIdx) {
   if (state.config.gameMode !== 'san_da_yi' || state.phase !== 'PLAYING') return false;
@@ -128,6 +130,11 @@ class SharedAttackStrategy extends GreedyStrategy {
     return ctx;
   }
 
+  /** S21（换牌 / 出 A 形态）：真人独自坐庄时生效（全 AI 对局没有增益，AI_S21_ALL=1 才开） */
+  _freshSuitSwapOn(state, playerIdx) {
+    return super._freshSuitSwapOn(state, playerIdx) || canShareHands(state, playerIdx);
+  }
+
   decidePlay(state, playerIdx, rng) {
     // S19：AI 坐庄，按真人庄家牌路模型出牌；模型不接手（只剩一手 / 异常）再走原来的贪心。
     // this.imitateDealer：基准工具把庄家座位标成真人时用的实例开关（为了让闲家走真人当庄模式）
@@ -145,6 +152,13 @@ class SharedAttackStrategy extends GreedyStrategy {
       // 庄家还有满分风险时不插手（线上的防满分收尾是一整套配合，tests/test-ai-suit-defense.js）。
       // 增强件：模型不接手时原样返回线上选择。
       const trick = state.currentTrick;
+      // S21（strategy-greedy.js，默认开）：它自己定的领出（闲家在没出过的副门里出的 A；换牌形态的探子单张）不再交给 S18。
+      // S18 学的是真人闲家「宁领对、不拆对领单」，和这条规则相反：不拦的话约两成探子被它改成对子
+      // （200 局探针里 176 张探子，S18 想改 36 张）。拦不拦对胜负没差别（随机牌 1200 局 467 对 466，录像牌 467 副 177 对 180），
+      // 拦是为了让这条规则按用户说的执行。
+      // AI_S21_S18=0 时仍交给 S18；S21 不生效的局（全 AI 对局）也不拦。
+      if (FEAT_S21_S18 && !(trick && trick.plays.length) && this._s21AppliesToGame(state, playerIdx)
+        && this._s21OwnLead(state, playerIdx, pick, this._buildCtx(state, playerIdx))) return pick;
       if (!(FEAT_S18 && humanDealer || FEAT_S18_ALL && aiDealerTeam) || (trick && trick.plays.length)) return pick;
       const alt = attackerImitation(state, playerIdx, pick, S18_MARGIN);
       if (!alt) return pick;

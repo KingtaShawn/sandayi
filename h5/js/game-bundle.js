@@ -5138,6 +5138,36 @@ const WIN_SAMPLE_SCALE = envFlag('AI_WIN_SAMPLE_SCALE') === '2' ? 2 : 1;
 // 闲家3~4张残局复核；2/3张门槛用于配对消融，非法配置不能扩大搜索预算。
 const ENDGAME_DEPTH = ['2', '3'].includes(envFlag('AI_ENDGAME_DEPTH')) ? Number(envFlag('AI_ENDGAME_DEPTH')) : 4;
 const FEAT_ROLLOUT_FULL = envFlag('AI_ROLLOUT_FULL') !== '0';
+// S21（2026-12-18 用户提出）：真人独自坐庄时，闲家拿到牌权、手里有「到这一手为止一张都没出过」的副门的 A，就先出 A
+// （两张都在出对 A）——用意是不让庄家把带分的最大对子（对 K 这类）整对兑现。缺省开，AI_S21=0 关。
+// 同牌对照（陪练 = 产品路径 S19 模仿庄家；tools/human-like-bench.js 量胜负，tools/pair-cash-probe.js 量对子的结局，
+// 详见 docs/AI-LONG-TERM-UPGRADE.md「S21」一节）：
+//   · 前提成立：20%~25% 的牌庄家手里有带分的最大对子，场均 6~7 分，几乎 100% 整对兑现；其中约 45% 是庄家第一、二墩
+//     自己领出去的（庄家先手，闲家还没出过牌）；
+//   · 开天眼（知道庄家哪门有、每次有牌权都领那门最小散单）：467 副录像牌只拆开约 13%，庄家场均 −0.42 分（±1）——
+//     每压一次就放弃一次本来更有价值的领出（主要是清主），省下的和让掉的相抵；
+//   · 实战里闲家认不出那门：K 两张都没露面时庄家真有对 K 的只有 8%~9%，加上「我手里有 A 能压」也才 9%~16%；
+//     按这条规则写的公开信息版在录像牌上庄家场均反而多 1~3 分；
+//   · 第一版（AI_S21_MODE=probe，贪心要领「没出过的副门」的对子时换成同门最小散单）：录像牌 467 副闲家胜 177 对 178，
+//     庄家场均多 0.5 分；随机牌 1600 副 607 对 617，庄家场均多 0.55 分；「有就领最小散单」是明确的负结果
+//     （随机牌 1650 局少赢 50 局，p=0.005；录像牌 467 副少赢 18 局）；
+//   · 这一条（出 A 形态）：照真人的做法。录像里真人在没出过的副门领单张，手里有 A 的 16 次里 14 次直接出 A，
+//     其中庄家的下家 10 次都赢了墩。按座位拆开量不出哪个座位更好（每改一次领出，各座位都是庄家少拿 1~1.4 分），
+//     所以三个座位都出。正式基准：随机牌 5200 副庄家场均 −0.83 ± 0.43，闲家胜 1994 → 2041（新赢 / 新输 261 / 214）；
+//     录像牌 467 副 178 → 187、庄家场均 −0.81，其中主基准 142 副是 59 → 55（43 局受影响）。得的是趁队友手里还有分时
+//     用 A 拿一墩，失的是庄家将吃；带分最大对子一个也没拆开。
+// 只在真人独自坐庄时生效（AI_S21_ALL=1 全 AI 对局也开），自己定的领出不交给 S18 改写（strategy-shared.js）。
+// AI_S21=0 关；AI_S21_MODE 选形态（ace 缺省 / probe 第一版 / bonus 加分对照）；AI_S21_SEAT 限定出 A 的座位
+// （按出牌顺序相对庄家：3 = 下家，庄家这一墩末家；1 = 上家；2 = 对家；缺省 123 三个座位都出）；AI_S21_TOP=1 探子换成
+// 同门最大的无分散单（对照）；AI_S21_BONUS 调加分形态的强度；AI_S21_S18=0 自己定的领出仍交给 S18（strategy-shared.js）。
+const FEAT_S21 = envFlag('AI_S21') !== '0';
+const S21_MODE = envFlag('AI_S21_MODE') || 'ace';
+const S21_ACE = S21_MODE === 'ace';
+const S21_SWAP = S21_MODE === 'probe';
+const S21_SEATS = envFlag('AI_S21_SEAT') || '123';
+const S21_BONUS = envFlag('AI_S21_BONUS') !== undefined ? Number(envFlag('AI_S21_BONUS')) : 10;
+const S21_TOP = envFlag('AI_S21_TOP') === '1';
+const S21_ALL = envFlag('AI_S21_ALL') === '1';
 
 class GreedyStrategy {
   /**
@@ -5513,6 +5543,9 @@ class GreedyStrategy {
    */
   decidePlay(state, playerIdx, rng) {
     const ctx = state.config.gameMode === 'san_da_yi' ? this._buildCtx(state, playerIdx) : null;
+    // S21（出 A 形态）：没出过的副门里有 A 就先出 A，不走下面的打分
+    const ace = this._s21AceLead(state, playerIdx, ctx);
+    if (ace) return ace;
     const view = this._playView(state, playerIdx, ctx);
     const candidates = legalMoves(view, playerIdx);
     if (candidates.length === 0) {
@@ -5527,6 +5560,15 @@ class GreedyStrategy {
     }));
     scored.sort((a, b) => b.score - a.score);
     let pick = scored[0].cards;
+    // S21（换牌形态）：贪心选了「没出过的副门」的对子/甩牌时，换成同门的探子单张；其他领出一律不动
+    if (this._s21SwapDecides(state, playerIdx, ctx, isLead)) {
+      const led = parseCombo(pick, state.trumpInfo, state.config);
+      if (led && !led.isTrump && ['pair', 'throw'].includes(led.type) && ctx.mem.playedByDomain[led.suit] === 0) {
+        const alt = candidates.find((cs) => cs.length === 1 && domainOf(cs[0], state.trumpInfo) === led.suit
+          && this._freshSuitProbe(state, playerIdx, cs, parseCombo(cs, state.trumpInfo, state.config), ctx) > 0);
+        if (alt) pick = alt;
+      }
+    }
     if (this.difficulty === 'easy' && rng && scored.length > 1 && rng.next() < 0.25) {
       pick = scored[Math.min(1, scored.length - 1)].cards; // 25% 次优
     }
@@ -6162,6 +6204,10 @@ class GreedyStrategy {
       }
       if (freeDiscard) score -= 8 + Math.min(8, (combo.n - 1) * 4);
     }
+    // S21 加分形态：没出过的副门优先领单张（攻方；庄家领出走 _scoreLeadSdy）
+    if (FEAT_S21 && S21_MODE === 'bonus' && ctx && !ctx.sdy.isDealer && !isLastTrick) {
+      score += this._freshSuitProbe(state, playerIdx, cards_, combo, ctx);
+    }
     return score;
   }
 
@@ -6487,6 +6533,75 @@ class GreedyStrategy {
       return pts * 1.25 + (dom.remainingPoints > 0 ? 3 : 0);
     }
     return 0;
+  }
+
+  /** S21 在这一局是否生效：加分形态处处生效；换牌 / 出 A 形态看 _freshSuitSwapOn */
+  _s21AppliesToGame(state, playerIdx) {
+    return FEAT_S21 && (S21_MODE === 'bonus' || this._freshSuitSwapOn(state, playerIdx));
+  }
+
+  /**
+   * S21 出 A 形态：闲家在领出、座位在 AI_S21_SEATS 里（缺省三个座位都出）、手里有「到这一手为止一张都没出过」的副门的 A，
+   * 就先出 A（两张 A 都在手里就出对 A）。返回要出的牌，不适用返回 null。
+   * 只用记牌器和自己的手牌；庄家已示缺的那门不出（A 会被将吃）。
+   * 座位按出牌顺序算：庄家的下家（庄家这一墩末家）是 3，上家（庄家第 2 个出）是 1，对家是 2。
+   */
+  _s21AceLead(state, playerIdx, ctx) {
+    if (!(FEAT_S21 && S21_ACE) || !ctx || ctx.sdy.isDealer || this.difficulty === 'easy') return null;
+    const trick = state.currentTrick;
+    if ((trick && trick.plays.length) || !this._freshSuitSwapOn(state, playerIdx)) return null;
+    const order = state.playOrder || [0, 1, 2, 3];
+    const k = (order.indexOf(state.dealerIdx) - order.indexOf(playerIdx) + order.length) % order.length;
+    if (!S21_SEATS.includes(String(k))) return null;
+    const ti = state.trumpInfo, hand = state.players[playerIdx].hand;
+    for (const suit of ['S', 'H', 'C', 'D']) {
+      if (suit === ti.trumpSuit || ctx.mem.playedByDomain[suit] !== 0) continue;
+      if (ctx.sdy.voids && ctx.sdy.voids.dealer.has(suit)) continue;
+      const aces = hand.filter((c) => !c.isJoker && c.suit === suit && c.rank === 'A');
+      if (aces.length) return aces.slice(0, 2);
+    }
+    return null;
+  }
+
+  /** S21 自己定的领出：出 A 形态下这张就是 _s21AceLead 要出的牌；换牌 / 加分形态下这张单张是探子 */
+  _s21OwnLead(state, playerIdx, pick, ctx) {
+    const key = (cs) => cs.map((c) => c.id).sort().join('+');
+    const ace = this._s21AceLead(state, playerIdx, ctx);
+    if (ace && key(ace) === key(pick)) return true;
+    return this._freshSuitProbe(state, playerIdx, pick, parseCombo(pick, state.trumpInfo, state.config), ctx) > 0;
+  }
+
+  /** S21 换牌形态在这一手是否参与：这一局生效、是换牌形态、闲家在领出 */
+  _s21SwapDecides(state, playerIdx, ctx, isLead) {
+    return !!(FEAT_S21 && S21_SWAP && isLead && ctx && !ctx.sdy.isDealer && this.difficulty !== 'easy'
+      && this._freshSuitSwapOn(state, playerIdx));
+  }
+
+  /** S21（换牌 / 出 A 形态）在哪些局生效：这里只有 AI_S21_ALL=1 才开；线上闲家（strategy-shared.js）另在真人独自坐庄时开（都要 AI_S21 没关） */
+  _freshSuitSwapOn(state, playerIdx) {
+    return S21_ALL;
+  }
+
+  /**
+   * S21：没出过的副门里，这张单张是不是该门的「探子」。是则返回正数（加分形态下是加的分，换牌形态下只作标记），其余返回 0。
+   * 探子 = 该门手里最小的无分散单（AI_S21_TOP 时是最大的；不拆自己的对、不带分）。
+   * 「没出过」= 到这一手为止全场没出过这门副牌的任何一张（含垫牌）。
+   * 只用记牌器和自己的手牌；加分形态另按公开估计的庄家对子数决定先探哪一门。
+   */
+  _freshSuitProbe(state, playerIdx, cards_, combo, ctx) {
+    if (!FEAT_S21 || S21_ACE || !ctx || !combo || ctx.sdy.isDealer || combo.isTrump || combo.type !== 'single') return 0;
+    const hand = state.players[playerIdx].hand;
+    if (hand.length <= 1 || ctx.mem.playedByDomain[combo.suit] !== 0) return 0;
+    const ti = state.trumpInfo;
+    const mine = hand.filter((h) => domainOf(h, ti) === combo.suit);
+    const probe = mine.filter((h) => pointValue(h, state.config) === 0 && !mine.some((o) => o !== h && o.rank === h.rank))
+      .reduce((a, h) => (!a || (S21_TOP ? strengthInDomain(h, ti) > strengthInDomain(a, ti)
+        : strengthInDomain(h, ti) < strengthInDomain(a, ti)) ? h : a), null);
+    if (!probe || probe !== cards_[0]) return 0;
+    if (S21_SWAP) return 1;
+    const range = ctx.knowledge && ctx.knowledge.consistent
+      ? ctx.knowledge.seats[ctx.sdy.dealerIdx].domains.get(combo.suit) : null;
+    return S21_BONUS + 2 * (range ? range.pairs.expected : 0.5);
   }
 
   _cashPlan(state, playerIdx, cards_, ctx) {
@@ -7952,6 +8067,8 @@ const { dealerImitation, dealerBuryImitation } = __require('ai/dealer-imitation-
 // S16 在 AI 坐庄时不启用（AI_S16_ALL=1 才开）：对 S19 庄家随机牌 213 → 193（40/60），对 AI 庄家四种风格也偏亏。
 const FEAT_S16_ALL = envFlag('AI_S16_ALL') === '1';
 const FEAT_S18_ALL = envFlag('AI_S18_ALL') !== '0';
+// S21（默认开，AI_S21=0 关）：它自己定的领出（出 A 形态的 A、换牌形态的探子单张，见 strategy-greedy.js）不交给 S18 改写。
+const FEAT_S21_S18 = envFlag('AI_S21_S18') !== '0';
 
 function canShareHands(state, viewerIdx) {
   if (state.config.gameMode !== 'san_da_yi' || state.phase !== 'PLAYING') return false;
@@ -8019,6 +8136,11 @@ class SharedAttackStrategy extends GreedyStrategy {
     return ctx;
   }
 
+  /** S21（换牌 / 出 A 形态）：真人独自坐庄时生效（全 AI 对局没有增益，AI_S21_ALL=1 才开） */
+  _freshSuitSwapOn(state, playerIdx) {
+    return super._freshSuitSwapOn(state, playerIdx) || canShareHands(state, playerIdx);
+  }
+
   decidePlay(state, playerIdx, rng) {
     // S19：AI 坐庄，按真人庄家牌路模型出牌；模型不接手（只剩一手 / 异常）再走原来的贪心。
     // this.imitateDealer：基准工具把庄家座位标成真人时用的实例开关（为了让闲家走真人当庄模式）
@@ -8036,6 +8158,13 @@ class SharedAttackStrategy extends GreedyStrategy {
       // 庄家还有满分风险时不插手（线上的防满分收尾是一整套配合，tests/test-ai-suit-defense.js）。
       // 增强件：模型不接手时原样返回线上选择。
       const trick = state.currentTrick;
+      // S21（strategy-greedy.js，默认开）：它自己定的领出（闲家在没出过的副门里出的 A；换牌形态的探子单张）不再交给 S18。
+      // S18 学的是真人闲家「宁领对、不拆对领单」，和这条规则相反：不拦的话约两成探子被它改成对子
+      // （200 局探针里 176 张探子，S18 想改 36 张）。拦不拦对胜负没差别（随机牌 1200 局 467 对 466，录像牌 467 副 177 对 180），
+      // 拦是为了让这条规则按用户说的执行。
+      // AI_S21_S18=0 时仍交给 S18；S21 不生效的局（全 AI 对局）也不拦。
+      if (FEAT_S21_S18 && !(trick && trick.plays.length) && this._s21AppliesToGame(state, playerIdx)
+        && this._s21OwnLead(state, playerIdx, pick, this._buildCtx(state, playerIdx))) return pick;
       if (!(FEAT_S18 && humanDealer || FEAT_S18_ALL && aiDealerTeam) || (trick && trick.plays.length)) return pick;
       const alt = attackerImitation(state, playerIdx, pick, S18_MARGIN);
       if (!alt) return pick;

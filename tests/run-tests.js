@@ -37,6 +37,7 @@ const TEST_FILES = [
   'test-ai-pair-keep.js',
   'test-ai-point-plan.js',
   'test-ai-long-plan.js',
+  'test-ai-s21.js',
   'test-ai-arena.js',
   'test-ai-endgame-search.js',
   'test-ai-protected-throw.js',
