@@ -59,6 +59,8 @@ const { dealerImitation, dealerBuryImitation } = require('./dealer-imitation-mod
 // AI 坐庄时（真人当闲家的 AI 队友、全 AI 对局）闲家也用 S18：对 S19 庄家，随机牌 568 局闲家胜 213 → 221
 // （新赢/新输 14/6），录像牌 58 → 62。默认开，AI_S18_ALL=0 关闭。
 // S16 在 AI 坐庄时不启用（AI_S16_ALL=1 才开）：对 S19 庄家随机牌 213 → 193（40/60），对 AI 庄家四种风格也偏亏。
+// S20（strategy-greedy.js 的 _pairRunLead）：对子跑分领出不再交给 S18 改写。AI_S20_S18=0 时仍交给 S18。
+const FEAT_S20_S18 = envFlag('AI_S20_S18') !== '0';
 const FEAT_S16_ALL = envFlag('AI_S16_ALL') === '1';
 const FEAT_S18_ALL = envFlag('AI_S18_ALL') !== '0';
 // S21（默认开，AI_S21=0 关）：它自己定的领出（出 A 形态的 A、换牌形态的探子单张，见 strategy-greedy.js）不交给 S18 改写。
@@ -160,6 +162,8 @@ class SharedAttackStrategy extends GreedyStrategy {
       if (FEAT_S21_S18 && !(trick && trick.plays.length) && this._s21AppliesToGame(state, playerIdx)
         && this._s21OwnLead(state, playerIdx, pick, this._buildCtx(state, playerIdx))) return pick;
       if (!(FEAT_S18 && humanDealer || FEAT_S18_ALL && aiDealerTeam) || (trick && trick.plays.length)) return pick;
+      // S20：收尾规则选定的对子跑分领出保持原样。
+      if (FEAT_S20_S18 && this._isPairRunLead(state, playerIdx, pick)) return pick;
       const alt = attackerImitation(state, playerIdx, pick, S18_MARGIN);
       if (!alt) return pick;
       let risky = true; // 判不出满分风险就当有，不改

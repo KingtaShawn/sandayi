@@ -5013,6 +5013,12 @@ function envFlag(name) {
   }
 }
 
+/** 数值型开关：未设置或不是有限数时取默认值（0 是合法值） */
+function envNumber(name, dflt) {
+  const v = Number(envFlag(name));
+  return Number.isFinite(v) ? v : dflt;
+}
+
 /** R1 合同意识 / R2 甩牌风险管理 / R5 残局精确求解 消融开关（默认开；
  *  Node 下 AI_R1=0、AI_R2=0、AI_R5=0 单独关闭跑基准归因；
  *  R1 再分庄家侧 R1D（成庄墩）与攻方侧 R1A（卡点否决），可独立消融） */
@@ -5128,6 +5134,39 @@ const FEAT_S11 = envFlag('AI_S11') !== '0';
 // 即庄家现有领出顺序在这些方向上都已在对的一侧。
 const FEAT_S15 = envFlag('AI_S15') !== '0';
 const S15_ACE_DELAY = 5;
+// S20（2026-12-18 用户提出）：无主/少主闲家的「对子跑分」领出。用户指正：闲家已经没有主牌或
+// 主牌很少时，对某一门庄家已无可控制力的副牌，应尽量领对子或带对的甩牌，让另两家闲家把分
+// 跑掉——跑分才是关键。
+// 规则机制：对子领出下庄家缺门将吃必须用主对（isEffectiveTrumpFollow 结构对应），带对甩牌每个
+// 对子槽都要主对压；庄家没有主对（或主牌不够、同门没有更大对子）时这墩庄家夺不走，两个队友
+// 各能出 n 张分牌；单张领出则任意一张主就能将吃。
+// 录像牌（上传的网络牌局；± 为 95% 置信区间；详见 docs/AI-LONG-TERM-UPGRADE.md 的 S20 节）：
+//   · 5207 个闲家领出局面里，「主牌 ≤2、手里有庄家压不住的副对/带对甩、这门队友还有分可跑」的
+//     真实局面 240 个。录像里领了对子/带对甩的 171 个 171/171 赢墩、墩内均 18.4 分；领别的 69 个
+//     只赢 32 个、均 10.1 分（57 次领的是单张）。线上 74% 已领对子，没领的多是把 A 或小单领进将吃口。
+//   · 开了以后改了其中 16 个领出（15 个单张、1 个庄家压得住的对子 → 对子/带对甩）：这一墩闲家
+//     赢 16（原 4）、得 17.8 分（原 10.3），之后 4 墩多 10.9 分——用户说的跑分是真的。
+//   · 到收局小赚：录像局面庄家终局 −8.8 ± 9.5（改了的）/ −0.6 ± 0.7（全部摊平）；整局重放 626 副
+//     庄家场均 100.6 → 100.3（关−开 +0.34 ± 0.26）、闲家胜 250 → 253；随机牌 1800 副 +0.22 ± 0.18、
+//     闲家胜持平。折合每副零点几分，不是涨胜率的改动；缺省开是照用户说的打法。
+//   · 这一墩多拿的分，后面会还回去一部分（改了的局面第 5 墩起少 4 分），连「队友按真实手牌垫分」
+//     的上限也只有 −1.0 ± 1.9。
+// 只在手牌 >10 张或合同已定时生效（_pairRunApplies）。合同未定的最后十张里，闲家的推演以破合同
+// 为目标（R5 残局求解；R3 在 3~10 张运行，闲家领出走胜率目标或 S9 关键领出），不插手：不设这个
+// 范围时（AI_S20_LATE=1）改 54 个，其中合同未定的最后十张里 74% 是推演定的领出，这一墩同样多拿、到收局全部还回去
+// （录像局面 −0.5 ± 1.2，整局 +0.3 ± 0.6），固定残局 seed 429（tests/test-ai-arena.js）由胜转负。
+// 落地是一条收尾规则 _pairRunLead：局部打分、两墩规划、中盘推演全部走完之后，最终选了别的领出、
+// 且那一手庄家夺得住时，改成庄家压不住、队友有分可跑的副对/带对甩；几个都满足时按原打分选；
+// 现有选择本身已是庄家压不住的领出（如大王）时不动。只在收尾处改，是为了不扰动前面的打分和规划
+// （早先试过在 _scoreLead 里加固定分：加成会把领大王改成对子、还会把两墩规划带偏；连必赢的
+// 大王也改成对子量过，不如不动）。S21 要出的 A 在这之前就返回了，两者重叠时 S21 先。
+// AI_S20=0 关闭；AI_S20_TRUMPS 本家主牌张数上限（默认 2）；AI_S20_SURE=1 现有选择已是必赢
+// 领出（如大王）时也改成对子；AI_S20_LATE=1 合同未定的最后十张也插手（对照用）。
+const FEAT_S20 = envFlag('AI_S20') !== '0';
+const S20_TRUMPS = envNumber('AI_S20_TRUMPS', 2);
+const S20_SURE = envFlag('AI_S20_SURE') === '1';
+const S20_LATE = envFlag('AI_S20_LATE') === '1';
+const S20_LATE_HANDS = envNumber('AI_S20_LATE_HANDS', 10);
 const TEAM_FOLLOW_SAMPLES = 24;
 const EARLY_PLAN_SAMPLES = 6;
 const EARLY_PLAN_EVENT_CAP = 220;
@@ -5622,7 +5661,10 @@ class GreedyStrategy {
       pick = this._switchAfterFreeDiscard(state, playerIdx, ctx, candidates, pick) || pick;
     }
     if (ctx && !ctx.sdy.isDealer && this.difficulty !== 'easy') {
-      if (isLead) pick = this._cashBeforePair(state, playerIdx, ctx, candidates, pick);
+      if (isLead) {
+        pick = this._cashBeforePair(state, playerIdx, ctx, candidates, pick);
+        pick = this._pairRunLead(state, playerIdx, ctx, candidates, pick); // S20：对子跑分领出收尾
+      }
       pick = this._finalizeAttackerPlay(state, playerIdx, ctx, candidates, pick);
     }
     // 铁律：二次校验；失败回退首个候选
@@ -6602,6 +6644,102 @@ class GreedyStrategy {
     const range = ctx.knowledge && ctx.knowledge.consistent
       ? ctx.knowledge.seats[ctx.sdy.dealerIdx].domains.get(combo.suit) : null;
     return S21_BONUS + 2 * (range ? range.pairs.expected : 0.5);
+  }
+
+  /**
+   * S20：这手领出下两个队友有没有分可跑（估计值；0 = 不适用或无分可跑）。须同时满足：
+   *  ① 本家主牌 ≤ S20_TRUMPS——已没法靠主牌控场/毙牌，领出的价值就是给队友开跑分墩；
+   *  ② 副牌对子或含对的甩牌，且庄家夺不走：对子看 _dealerCanBeat（同门更大对与主对
+   *     将吃的上界都不够）；甩牌候选已在公开视图上过 validateThrow（同门无人能压），
+   *     只须排除将吃（_dealerCanRuff）；
+   *  ③ 该门对队友还有分可跑。
+   * 只用公开持牌范围估计，不读队友手牌；估计值只作门槛，不用来给候选排序。
+   */
+  _pairRunPoints(state, playerIdx, cards_, combo, ctx) {
+    const k = ctx && ctx.knowledge, ti = state.trumpInfo;
+    if (!FEAT_S20 || !k || !k.consistent || combo.isTrump) return 0;
+    if (state.players[playerIdx].hand.filter((c) => domainOf(c, ti) === 'TRUMP').length > S20_TRUMPS) return 0;
+    const leadPairs = combo.units.reduce((n, u) => n + (u.type === 'single' ? 0 : u.cards.length / 2), 0);
+    if (combo.type === 'pair') {
+      if (this._dealerCanBeat(combo, ctx)) return 0;
+    } else if (combo.type === 'throw') {
+      if (!leadPairs || this._dealerCanRuff(combo, ctx)) return 0;
+    } else return 0;
+    if (!ctx.pairRun) ctx.pairRun = new Map();
+    const key = `${combo.suit}:${combo.n}`;
+    if (!ctx.pairRun.has(key)) ctx.pairRun.set(key, this._mateRunEstimate(k, playerIdx, ctx.sdy.dealerIdx, combo.suit, combo.n));
+    return ctx.pairRun.get(key);
+  }
+
+  /**
+   * 两个队友在一墩 n 张的领出上能跑的分（上界性质的估计）：有该门须跟该门，按他在该门
+   * 未见牌里的期望份额折算该门未见分；已示缺的可自由垫，按其余各门未见分的期望份额估他
+   * 手里的分。每家最多 min(n, 持牌数) 张分牌；随 n 不减。
+   */
+  _mateRunEstimate(k, viewerIdx, dealerIdx, suit, n) {
+    const dom = k.domains.get(suit);
+    let total = 0;
+    for (let seat = 0; seat < 4; seat++) {
+      if (seat === viewerIdx || seat === dealerIdx) continue;
+      const ranges = k.seats[seat].domains, range = ranges.get(suit);
+      if (range.count.max === 0) {
+        let held = 0;
+        for (const [d, dm] of k.domains) {
+          if (d !== suit && dm.unseen) held += dm.unseenPoints * ranges.get(d).count.expected / dm.unseen;
+        }
+        total += Math.min(n * 10, held);
+      } else {
+        const expected = range.count.expected;
+        const held = dom.unseen ? dom.unseenPoints * expected / dom.unseen : 0;
+        total += Math.min(Math.min(n, expected) * 10, held);
+      }
+    }
+    return total;
+  }
+
+  /** 这手领出庄家是否夺得住：对子/单张看 _dealerCanBeat；甩牌已在公开视图上确认同门无人能压，只看将吃。 */
+  _leadBeatable(state, cards, ctx) {
+    const combo = parseCombo(cards, state.trumpInfo, state.config);
+    return combo.type === 'throw' ? this._dealerCanRuff(combo, ctx) : this._dealerCanBeat(combo, ctx);
+  }
+
+  /**
+   * S20 在这一手是否参与：闲家领出，且不在「合同未定的最后 S20_LATE_HANDS 张」里。那一段闲家的推演以
+   * 破合同为目标（R5 残局求解；R3 在 3~10 张运行，闲家领出走胜率目标或 S9 关键领出），这一墩多跑
+   * 几分不是关键。固定残局（tests/fixtures/ai-contract-replays.json seed 429）：推演选的单张被换成
+   * 对子，闲家由胜转负。AI_S20_LATE=1 照插（对照用）。
+   */
+  _pairRunApplies(state, playerIdx, ctx) {
+    if (!FEAT_S20 || !ctx || ctx.sdy.isDealer) return false;
+    if (S20_LATE) return true;
+    return !(ctx.sdy.need > 0 && ctx.sdy.need <= this._remainingPoints(state, ctx)
+      && state.players[playerIdx].hand.length <= S20_LATE_HANDS);
+  }
+
+  /**
+   * S20 收尾：局面适用（有 _pairRunPoints > 0 的候选）而前面的打分/推演最终选了别的领出时，改成这些
+   * 候选里原打分最高的一手——只在对子/带对甩与别的领出之间分先后，同类内部仍按原打分（含末墩
+   * 储备），不按跑分估计重排。现有选择本身已是庄家压不住的领出（如大王）时默认不插手。
+   */
+  _pairRunLead(state, playerIdx, ctx, candidates, pick) {
+    if (!this._pairRunApplies(state, playerIdx, ctx)) return pick;
+    const ti = state.trumpInfo, cfg = state.config;
+    const safe = candidates.filter((cs) => this._pairRunPoints(state, playerIdx, cs, parseCombo(cs, ti, cfg), ctx) > 0);
+    if (!safe.length || safe.some((cs) => playKey(cs) === playKey(pick))) return pick;
+    if (!S20_SURE && !this._leadBeatable(state, pick, ctx)) return pick;
+    const score = (cs) => this._scoreLead(state, playerIdx, cs, ctx);
+    return safe.reduce((best, cs) => (score(cs) > score(best) ? cs : best));
+  }
+
+  /** 这手领出是否属于 S20 的对子跑分（局面适用、庄家压不住、队友有分可跑的副对/带对甩）；只用于让 S18 不再改写它。 */
+  _isPairRunLead(state, playerIdx, cards) {
+    try {
+      const ctx = this._buildCtx(state, playerIdx);
+      return this._pairRunApplies(state, playerIdx, ctx)
+        && this._pairRunPoints(state, playerIdx, cards, parseCombo(cards, state.trumpInfo, state.config), ctx) > 0;
+    } catch (e) {
+      return false;
+    }
   }
 
   _cashPlan(state, playerIdx, cards_, ctx) {
@@ -8065,6 +8203,8 @@ const { dealerImitation, dealerBuryImitation } = __require('ai/dealer-imitation-
 // AI 坐庄时（真人当闲家的 AI 队友、全 AI 对局）闲家也用 S18：对 S19 庄家，随机牌 568 局闲家胜 213 → 221
 // （新赢/新输 14/6），录像牌 58 → 62。默认开，AI_S18_ALL=0 关闭。
 // S16 在 AI 坐庄时不启用（AI_S16_ALL=1 才开）：对 S19 庄家随机牌 213 → 193（40/60），对 AI 庄家四种风格也偏亏。
+// S20（strategy-greedy.js 的 _pairRunLead）：对子跑分领出不再交给 S18 改写。AI_S20_S18=0 时仍交给 S18。
+const FEAT_S20_S18 = envFlag('AI_S20_S18') !== '0';
 const FEAT_S16_ALL = envFlag('AI_S16_ALL') === '1';
 const FEAT_S18_ALL = envFlag('AI_S18_ALL') !== '0';
 // S21（默认开，AI_S21=0 关）：它自己定的领出（出 A 形态的 A、换牌形态的探子单张，见 strategy-greedy.js）不交给 S18 改写。
@@ -8166,6 +8306,8 @@ class SharedAttackStrategy extends GreedyStrategy {
       if (FEAT_S21_S18 && !(trick && trick.plays.length) && this._s21AppliesToGame(state, playerIdx)
         && this._s21OwnLead(state, playerIdx, pick, this._buildCtx(state, playerIdx))) return pick;
       if (!(FEAT_S18 && humanDealer || FEAT_S18_ALL && aiDealerTeam) || (trick && trick.plays.length)) return pick;
+      // S20：收尾规则选定的对子跑分领出保持原样。
+      if (FEAT_S20_S18 && this._isPairRunLead(state, playerIdx, pick)) return pick;
       const alt = attackerImitation(state, playerIdx, pick, S18_MARGIN);
       if (!alt) return pick;
       let risky = true; // 判不出满分风险就当有，不改

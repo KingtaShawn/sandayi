@@ -45,6 +45,7 @@ const TEST_FILES = [
   'test-ai-dry-suit-lead.js',
   'test-ai-joker-reserve.js',
   'test-ai-shared-hands.js',
+  'test-ai-pair-run.js',
   'test-ai-dealer-imitation.js',
   'test-ai-trump-tail-feed.js',
   'test-ai-suit-defense.js',
