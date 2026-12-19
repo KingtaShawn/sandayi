@@ -13,7 +13,7 @@
  * 用法：
  *   node tools/human-like-bench.js --variants "名:AI_S9=0,AI_S8=0;名2:knob=pair=4,single=-4;名3:AI_WIN_OBJECTIVE=all" [--workers 6]
  *        [--count 0] [--seed-start 300001] [--own-bury] [--model tools/human-dealer-model.json] [--dealer-flags "AI_S19_BURY=0"]
- *        [--all-ai] [--attacker-model tools/human-attacker-model.json] [--dump <json>]
+ *        [--all-ai] [--attacker-model tools/human-attacker-model.json] [--replay-dir replay-data/holdout] [--dump <json>]
  *   要量庄家侧的改动（S19 开 / 关、埋底用不用模型）：跑两遍、只改 --dealer-flags，比较参照行；两遍的闲家和牌都相同。
  *   变体的值是逗号分隔的 开关=值；特殊键 knob=… 给闲家领出按类别加减固定分（pair / single / A / trump / tsingle / tpair）；
  *   特殊键 imit=M → 「真人闲家牌路」修正（S18，tools/attacker-imitation.js 用真人当闲家的 45 局训练）的阈值改成 M
@@ -21,6 +21,8 @@
  *   同样干预点上随机换成另一手合法牌（看效果来自模型选的牌，还是来自「换一换」本身）；
  *   wrap=M → 产品里的 S18 关掉，外挂用 --attacker-model 指定的模型（默认 tools/human-attacker-model.json）按阈值 M 修正（比较不同权重）。
  *   不给 --variants 时做自比（结果应逐局相同，用来确认基准是确定的）。
+ *   replay-data/ 不在本机时先跑 node tools/fetch-replays.js（从云端拉牌谱）。--replay-dir 换一个读录像牌的目录：
+ *   replay-data/holdout 是 2026-11-26 之后上传的牌（没有模型拿它训练过），用来做样本外复核；它和顶层是两批牌，数字不要混着加。
  *
  * 读数注意：
  *   142 副录像牌是用来挑选变体的，挑出来的要在独立的随机牌上复核（按 id 前缀 random- 分开看）。
@@ -107,11 +109,11 @@ function playVariants(start, seed, model, specs, opts = {}) {
   return res;
 }
 
-function recordedStarts() {
+function recordedStarts(replayDir = DIR) {
   const out = [];
-  for (const f of fs.readdirSync(DIR).filter((x) => x.endsWith('.json')).sort()) {
+  for (const f of fs.readdirSync(replayDir).filter((x) => x.endsWith('.json')).sort()) {
     let rec;
-    try { rec = JSON.parse(fs.readFileSync(path.join(DIR, f), 'utf8')); } catch (e) { continue; }
+    try { rec = JSON.parse(fs.readFileSync(path.join(replayDir, f), 'utf8')); } catch (e) { continue; }
     if (!rec.settlement) continue;
     if (deserializeState(rec.initial).players.findIndex((p) => p.isHuman) !== rec.settlement.dealerIdx) continue;
     const s = cal.toStates(rec);
@@ -167,7 +169,7 @@ if (!isMainThread && workerData && workerData.task === 'bench') {
   const opts = { allAI: args.includes('--all-ai'), dealerFlags };
   ATTACKER_MODEL_FILE = path.resolve(get('--attacker-model', ATTACKER_MODEL_FILE));
   const workers = Number(get('--workers', 6)), count = Number(get('--count', 0)), seedStart = Number(get('--seed-start', 300001)), ownBury = args.includes('--own-bury');
-  const deals = recordedStarts().map((d, i) => ({ ...d, seed: 1000 + i }));
+  const deals = recordedStarts(path.resolve(get('--replay-dir', DIR))).map((d, i) => ({ ...d, seed: 1000 + i }));
   arena.scenarios(count, seedStart).forEach((sc, i) => deals.push({ id: `random-${sc.seed}`, scenario: sc, seed: 5000 + i, start: null }));
   const chunks = Array.from({ length: workers }, () => []);
   deals.forEach((d, i) => chunks[i % workers].push(d));

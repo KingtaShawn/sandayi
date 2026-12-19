@@ -33,7 +33,8 @@ h5/dist/
 # ai-bench/ai-elo 基线策略快照（git show 2a9c125:miniprogram/ai/strategy-greedy.js 可再生）
 miniprogram/ai/.baseline-strategy.js
 
-# 真人牌谱分析工作区（5.4MB 云端原始数据 + 中间产物，可再生：见 analysis/parse-replays.js）
+# 真人牌谱分析工作区（云端公开牌谱 + 中间产物，不进版本库；换机器用 node tools/fetch-replays.js 重新拉，
+# analysis/parse-replays.js 生成中间产物；holdout/ 是 2026-11-26 之后上传的牌，只做样本外复核）
 replay-data/
 analysis/rounds.json
 analysis/complete-rounds.json

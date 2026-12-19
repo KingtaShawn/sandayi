@@ -57,6 +57,8 @@ const TEST_FILES = [
   'test-san-da-yi.js',
   'test-round-replay.js',
   'test-eight-throw.js',
+  'test-fetch-replays.js',
+  'test-lead-position-stats.js',
   'test-cloud-api.js',
   'test-cloud-h5.js',
   'test-settle-accounting.js',

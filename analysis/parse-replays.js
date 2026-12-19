@@ -2,12 +2,14 @@
 // 解析云端牌谱 → 每局结构化数据
 const fs = require('fs');
 const path = require('path');
-const { deserializeState } = require('D:/sandayi/miniprogram/core/state');
-const { transition } = require('D:/sandayi/miniprogram/core/statemachine');
-const { domainOf, parseCombo, pointsOf } = require('D:/sandayi/miniprogram/engine/combo');
-const { pointValue } = require('D:/sandayi/miniprogram/engine/card');
+const ROOT = path.join(__dirname, '..');
+const { deserializeState } = require(path.join(ROOT, 'miniprogram/core/state'));
+const { transition } = require(path.join(ROOT, 'miniprogram/core/statemachine'));
+const { domainOf, parseCombo, pointsOf } = require(path.join(ROOT, 'miniprogram/engine/combo'));
+const { pointValue } = require(path.join(ROOT, 'miniprogram/engine/card'));
 
-const dir = 'D:/sandayi/replay-data';
+// replay-data/ 不在本机时先 node tools/fetch-replays.js 从云端拉
+const dir = path.join(ROOT, 'replay-data');
 const files = fs.readdirSync(dir).filter(f => f.endsWith('.json'));
 
 function fmtCard(c) {
@@ -90,5 +92,5 @@ for (const f of files) {
 }
 console.log('解析成功', rounds.length, '局，失败', failed);
 if (failFiles.length) console.log(failFiles.slice(0, 10).join('\n'));
-fs.writeFileSync('D:/sandayi/analysis/rounds.json', JSON.stringify(rounds));
-console.log('已写入 rounds.json，大小', (fs.statSync('D:/sandayi/analysis/rounds.json').size / 1024 / 1024).toFixed(1), 'MB');
+fs.writeFileSync(path.join(__dirname, 'rounds.json'), JSON.stringify(rounds));
+console.log('已写入 rounds.json，大小', (fs.statSync(path.join(__dirname, 'rounds.json')).size / 1024 / 1024).toFixed(1), 'MB');
