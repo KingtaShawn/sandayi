@@ -65,6 +65,9 @@ const FEAT_S16_ALL = envFlag('AI_S16_ALL') === '1';
 const FEAT_S18_ALL = envFlag('AI_S18_ALL') !== '0';
 // S21（默认开，AI_S21=0 关）：它自己定的领出（出 A 形态的 A、换牌形态的探子单张，见 strategy-greedy.js）不交给 S18 改写。
 const FEAT_S21_S18 = envFlag('AI_S21_S18') !== '0';
+// S22（默认开，AI_S22=0 关；strategy-greedy.js 的 _handoffLead）：让牌权给强牌队友的领出不再交给 S18 改写——
+// S18 学的是真人闲家的领出习惯，会把这一手改回自己认为最好的领出，让牌就落空了。AI_S22_S18=0 时仍交给 S18。
+const FEAT_S22_S18 = envFlag('AI_S22_S18') !== '0';
 
 function canShareHands(state, viewerIdx) {
   if (state.config.gameMode !== 'san_da_yi' || state.phase !== 'PLAYING') return false;
@@ -150,6 +153,9 @@ class SharedAttackStrategy extends GreedyStrategy {
     this.humanDealerMode = (FEAT_S16 && humanDealer) || (FEAT_S16_ALL && aiDealerTeam);
     try {
       const pick = super.decidePlay(state, playerIdx, rng);
+      // S22：让牌权给强牌队友的领出（strategy-greedy.js 记在 this.s22HandoffLead 上，只对这一次决策有效）
+      const handoff = this.s22HandoffLead;
+      this.s22HandoffLead = null;
       // S18：真人闲家牌路修正。模型只在领出上比线上准（跟牌 69.7% 对 70.7%），所以只在领出时用；
       // 庄家还有满分风险时不插手（线上的防满分收尾是一整套配合，tests/test-ai-suit-defense.js）。
       // 增强件：模型不接手时原样返回线上选择。
@@ -162,7 +168,8 @@ class SharedAttackStrategy extends GreedyStrategy {
       if (FEAT_S21_S18 && !(trick && trick.plays.length) && this._s21AppliesToGame(state, playerIdx)
         && this._s21OwnLead(state, playerIdx, pick, this._buildCtx(state, playerIdx))) return pick;
       if (!(FEAT_S18 && humanDealer || FEAT_S18_ALL && aiDealerTeam) || (trick && trick.plays.length)) return pick;
-      // S20：收尾规则选定的对子跑分领出保持原样。
+      // S22 / S20：收尾规则选定的领出（让牌权、对子跑分）保持原样。
+      if (FEAT_S22_S18 && handoff && pick === handoff) return pick;
       if (FEAT_S20_S18 && this._isPairRunLead(state, playerIdx, pick)) return pick;
       const alt = attackerImitation(state, playerIdx, pick, S18_MARGIN);
       if (!alt) return pick;

@@ -276,6 +276,58 @@ const S21_SEATS = envFlag('AI_S21_SEAT') || '123';
 const S21_BONUS = envFlag('AI_S21_BONUS') !== undefined ? Number(envFlag('AI_S21_BONUS')) : 10;
 const S21_TOP = envFlag('AI_S21_TOP') === '1';
 const S21_ALL = envFlag('AI_S21_ALL') === '1';
+// S22（2026-12-18 用户提出；2026-12-21 用户决定做进产品）：闲家自己没实力的时候，要想到其他闲家有没有实力的牌——
+// 能判断出某位队友有强牌却拿不到牌权，就想办法让他拿到下一墩的牌权。
+// 规则机制（用户原话的直译版；tools/lead-handoff-prototype.js 里的 AI_S22_DIRECT=1）：
+//   · 牌权价值（_leadPower）：同一组符合公开约束的采样里，各家手里的单元（对子整组、散单各一组，同一张牌只算一次）
+//     庄家压不住的个数，对采样取平均（带分的单元每分再加 S22_PTS_W）。自己用真实手牌、队友和庄家用采样，量纲一致；
+//     只用公开信息，不读队友手牌和底牌。
+//   · 领出让牌（_handoffLead）：自己的牌权价值 ≤ S22_WEAK、某个队友高出的差 ≥ S22_GAP 时，在合法领出里挑一手这个队友
+//     接得住的（同一组采样里，他在这一门有庄家压不住、又比这手大的单元，这样的采样占 S22_P 以上；几手都接得住取原打分
+//     最高的，不能比原领出多带分、打分低过 S22_TOL）。原领出本来就送得到就不动。
+//   · 跟牌让牌（_handoffFollow）：本墩已锁定归闲家、队友在压，本家这手不带分的超压会把牌权抢过来，而队友的牌权价值
+//     比自己出完这手后高 ≥ S22_GAP 时，改成不赢的跟法里打分最高的。
+//   · 残局精确搜索 / R3 推演已经改过出牌的位置不插手；领出让牌只在手牌 > S22_MIN_HAND 张时做，排在 S20 之后——
+//     S20 刚改了领出就不动（S20 有实测收益，优先）。S21 要出的 A 在这之前就返回了，两者重叠时 S21 先。
+// 录像牌上的结论（上传的网络牌局；± 为标准误；详见 docs/AI-LONG-TERM-UPGRADE.md 的 S22 一节）：用户说的那件事是真的——
+// 同一个局面把牌权交给强队友，之后 4 墩闲家多拿 5.8 ± 1.4 分；但大半会在后面还回去，到收局几乎不剩。
+//   · 整局开关的同牌对照（陪练 = 产品路径 S19 模仿庄家，两边随机数逐手相同）：2026-12-19 的底座上 626 副闲家胜 250 → 248
+//     （新赢 / 新输 2 / 4），庄家场均差 −0.6 ~ +0.9；含 S20 的底座（c812a58，上线前）上 253 → 251（2 / 4），庄家场均差 −0.6 ~ +0.9，
+//     随机牌 500 + 500 局 381 → 380（2 / 3）。产品版和当初测的原型（直译版）逐局相同：关掉 S20 复核 626 副，626 / 626。
+//   · 只用公开信息时它二三十局才出手一次（626 副里 17 次）：真开了也几乎不改出牌，出手也不改变胜负。
+// 缺省开是照用户说的打法（让 AI 想得到队友的强牌），不是为了涨胜率（用户 2026-12-21 看过上面的数字后定的）。
+// 代价：手牌 > S22_MIN_HAND 张的闲家领出每手多一次采样（这台机器上中位 3 ms → 13 ms），一局四五手；按公开持牌范围能确定
+// 「自己不是没实力」、可以跳过采样的局面只有 6%，所以没有加前置过滤。
+// AI_S22=0 关闭；AI_S22_LEAD=0 / AI_S22_FOLLOW=0 分别关闭领出让牌 / 跟牌让牌；AI_S22_WEAK 自己牌权价值的上限（默认 1）；
+// AI_S22_GAP 队友高出多少才让（默认 2.5）；AI_S22_P「队友接得住」的采样比例（默认 0.5）；AI_S22_TOL 允许比原领出低多少打分
+// （默认 10）；AI_S22_SAMPLES 采样数（默认 16）；AI_S22_PTS_W 带分的必赢单元每分加多少（默认 0.05）；
+// AI_S22_S18=0 让牌领出仍交给 S18 改写（strategy-shared.js）。
+const FEAT_S22 = envFlag('AI_S22') !== '0';
+const S22_LEAD = envFlag('AI_S22_LEAD') !== '0';
+const S22_FOLLOW = envFlag('AI_S22_FOLLOW') !== '0';
+const S22_WEAK = envNumber('AI_S22_WEAK', 1);
+const S22_GAP = envNumber('AI_S22_GAP', 2.5);
+const S22_P = envNumber('AI_S22_P', 0.5);
+const S22_TOL = envNumber('AI_S22_TOL', 10);
+const S22_SAMPLES = envNumber('AI_S22_SAMPLES', 16);
+const S22_PTS_W = envNumber('AI_S22_PTS_W', 0.05);
+const S22_MIN_HAND = 10;
+
+/** S22：手里的对子整组、余下的散单各一组，同一张牌只算一次（handUnits 把对子和拆开的单张都列出，会重复计） */
+function leadUnits(hand) {
+  const groups = new Map();
+  hand.forEach((c) => {
+    const k = `${c.suit}-${c.rank}`;
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(c);
+  });
+  const out = [];
+  groups.forEach((list) => {
+    for (let i = 0; i + 1 < list.length; i += 2) out.push(list.slice(i, i + 2));
+    if (list.length % 2) out.push([list[list.length - 1]]);
+  });
+  return out;
+}
 
 class GreedyStrategy {
   /**
@@ -650,6 +702,7 @@ class GreedyStrategy {
    * @returns {Array<object>} Card[]
    */
   decidePlay(state, playerIdx, rng) {
+    this.s22HandoffLead = null; // S22：只对这一次决策有效
     const ctx = state.config.gameMode === 'san_da_yi' ? this._buildCtx(state, playerIdx) : null;
     // S21（出 A 形态）：没出过的副门里有 A 就先出 A，不走下面的打分
     const ace = this._s21AceLead(state, playerIdx, ctx);
@@ -692,21 +745,21 @@ class GreedyStrategy {
       }
     }
     // R5 原有两张残局求解；3~4张在R3之后复核，保留原规划作为比较基准。
-    let endgameSolved = false;
+    let endgameSolved = false, searched = false; // searched：残局精确搜索 / R3 推演已经改过出牌（S22 不插手这些位置）
     if (ctx && FEAT_R5 && this.difficulty !== 'easy') {
       const r5 = this._solveEndgame(state, playerIdx, ctx);
-      if (r5) { pick = r5; endgameSolved = true; }
+      if (r5) { pick = r5; endgameSolved = true; searched = true; }
     }
     // R3 中盘 PIMC 推演：大分墩/卡点墩的跟牌决策，仅当 rollout 期望值显著
     // 优于贪心选择（τ 阈值，小样本 EV 有噪声、贪心是大量基准校准的先验）
     // 才覆盖（R5 求解位手牌=2 与 R3 门互斥；超预算/异常同样静默回退）
     if (ctx && FEAT_R3 && !endgameSolved && this.difficulty !== 'easy') {
       const r3 = this._solvePIMC(state, playerIdx, ctx, pick);
-      if (r3) pick = r3;
+      if (r3) { pick = r3; searched = true; }
     }
     if (ctx && FEAT_R5 && !endgameSolved && !ctx.sdy.isDealer && this.difficulty !== 'easy') {
       const verified = this._solveEndgame(state, playerIdx, ctx, pick);
-      if (verified) pick = verified;
+      if (verified) { pick = verified; searched = true; }
     }
     if (ctx && FEAT_TEAM_FOLLOW && !ctx.sdy.isDealer && !isLead
         && this.difficulty !== 'easy') {
@@ -732,9 +785,16 @@ class GreedyStrategy {
     if (ctx && !ctx.sdy.isDealer && this.difficulty !== 'easy') {
       if (isLead) {
         pick = this._cashBeforePair(state, playerIdx, ctx, candidates, pick);
+        const settled = pick;
         pick = this._pairRunLead(state, playerIdx, ctx, candidates, pick); // S20：对子跑分领出收尾
+        // S22：领出让牌。S20 刚改了领出就不动（S20 有实测收益，优先）；让出去的领出记下来，strategy-shared.js 不再交给 S18 改写。
+        const handoff = pick === settled && !searched && this._handoffLead(state, playerIdx, ctx, candidates, pick);
+        if (handoff) { pick = handoff; this.s22HandoffLead = handoff; }
+      } else if (!searched) {
+        pick = this._handoffFollow(state, playerIdx, ctx, candidates, pick) || pick; // S22：跟牌让牌
       }
       pick = this._finalizeAttackerPlay(state, playerIdx, ctx, candidates, pick);
+      if (this.s22HandoffLead && pick !== this.s22HandoffLead) this.s22HandoffLead = null; // 破满分的收尾改掉了这手
     }
     // 铁律：二次校验；失败回退首个候选
     const check = validatePlay(view, playerIdx, pick);
@@ -1809,6 +1869,135 @@ class GreedyStrategy {
     } catch (e) {
       return false;
     }
+  }
+
+  /**
+   * S22：牌权价值。同一组符合公开约束的采样里，各家手里的单元（对子整组、散单各一组，同一张牌只算一次）庄家压不住的个数，
+   * 对采样取平均；庄家一侧对称地算三家闲家都压不住的单元。自己用真实手牌、队友和庄家用采样，量纲一致。
+   * 只用公开信息：别人的张数由自己的手牌和本墩已出张数推，不读队友手牌和底牌。每次决策只算一次（缓存在 ctx 上）。
+   * @returns {{seats: Map<number, number>, value: Function, me: number, mates: number[], dealerIdx: number,
+   *            assignments: Array, groups: Array, after: Function}|null} after(cards)：自己出掉这手后的牌权价值
+   */
+  _leadPower(state, playerIdx, ctx) {
+    if (ctx.leadPower !== undefined) return ctx.leadPower;
+    ctx.leadPower = null; // 先置空：下面任何一步不成立都不重算
+    try {
+      const cfg = state.config, ti = state.trumpInfo, hand = state.players[playerIdx].hand;
+      const dealerIdx = ctx.sdy.dealerIdx, trick = state.currentTrick;
+      if (!ctx.knowledge || !ctx.knowledge.consistent || hand.length < 3) return null;
+      const seatVoids = this._r5SeatVoids(state), trumpVoids = this._trumpVoidSeats(state);
+      const groups = [];
+      for (let seat = 0; seat < 4; seat++) {
+        if (seat === playerIdx) continue;
+        const voids = new Set(seatVoids[seat]);
+        if (trumpVoids[seat]) voids.add('TRUMP');
+        groups.push({ seat, size: hand.length - (trick && trick.plays.some((p) => p.playerIdx === seat) ? trick.leadCombo.n : 0), voids });
+      }
+      this._constrainPublicGroups(ctx, groups);
+      const unseen = this._r5UnseenCards(state, playerIdx);
+      if (unseen.length !== groups.reduce((n, g) => n + g.size, 0) + cfg.bottomCards) return null;
+      const assignments = this._r5Assignments(unseen, groups, ti, S22_SAMPLES, this._beliefSpec(ctx, groups));
+      if (!assignments.length) return null;
+      const mates = groups.filter((g) => g.seat !== dealerIdx).map((g) => g.seat);
+      const gi = groups.findIndex((g) => g.seat === dealerIdx);
+      const sums = new Map([[playerIdx, 0], [dealerIdx, 0], ...mates.map((m) => [m, 0])]);
+      const dealers = assignments.map((asg) => asg.hands[gi]);
+      assignments.forEach((asg) => {
+        const bySeat = new Map(groups.map((g, i) => [g.seat, asg.hands[i]]));
+        const dealerHand = bySeat.get(dealerIdx);
+        sums.set(playerIdx, sums.get(playerIdx) + this._s22Value(hand, [dealerHand], ti, cfg));
+        mates.forEach((m) => sums.set(m, sums.get(m) + this._s22Value(bySeat.get(m), [dealerHand], ti, cfg)));
+        sums.set(dealerIdx, sums.get(dealerIdx) + this._s22Value(dealerHand, [hand, ...mates.map((m) => bySeat.get(m))], ti, cfg));
+      });
+      const seats = new Map([...sums].map(([seat, v]) => [seat, v / assignments.length]));
+      const after = (cards) => {
+        const ids = new Set(cards.map((c) => c.id)), rest = hand.filter((c) => !ids.has(c.id));
+        return dealers.reduce((n, d) => n + this._s22Value(rest, [d], ti, cfg), 0) / dealers.length;
+      };
+      ctx.leadPower = { seats, value: (seat) => seats.get(seat), me: seats.get(playerIdx), mates, dealerIdx,
+        assignments, groups, after };
+      return ctx.leadPower;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  /** S22：一手牌的牌权价值 = 庄家（threats）压不住的单元数 + 带分的那些单元再按分加一点（S22_PTS_W） */
+  _s22Value(hand, threats, ti, cfg) {
+    let v = 0;
+    for (const cs of leadUnits(hand)) if (this._unitUnbeatable(cs, threats, ti)) v += 1 + S22_PTS_W * pointsOf(cs, cfg);
+    return v;
+  }
+
+  /** 这组牌（单张或对子）领出去，threats（每家一手牌）都压不住：同门没有更大的同型单元，缺门的也没有对应的主牌可毙。 */
+  _unitUnbeatable(cs, threats, ti) {
+    const dom = domainOf(cs[0], ti), s = strengthInDomain(cs[0], ti), pair = cs.length === 2;
+    const twins = (list, c) => list.some((o) => o !== c && o.suit === c.suit && o.rank === c.rank);
+    for (const hand of threats) {
+      const same = hand.filter((c) => domainOf(c, ti) === dom);
+      if (same.length) {
+        if (same.some((c) => strengthInDomain(c, ti) > s && (!pair || twins(same, c)))) return false;
+      } else if (dom !== 'TRUMP') {
+        const trumps = hand.filter((c) => domainOf(c, ti) === 'TRUMP');
+        if (pair ? trumps.some((c) => twins(trumps, c)) : trumps.length) return false;
+      }
+    }
+    return true;
+  }
+
+  /**
+   * S22 领出让牌（用户原话的直译）：「自己没实力的时候，想到某个队友有强牌但拿不到牌权，就想办法让他拿到下一轮的牌权」。
+   * 自己的牌权价值不超过 S22_WEAK、某个队友高出的差 ≥ S22_GAP 时，在合法领出里挑一手这个队友接得住的——按 _leadPower 的
+   * 同一组采样，他在这一门有庄家压不住、又比这手大的单元，这样的采样占到 S22_P 以上；几手都接得住就取原打分最高的，
+   * 且不能比原领出多带分、打分低过 S22_TOL。原领出本来就送得到（同样口径）就不动。
+   * 只在手牌 > S22_MIN_HAND 张时做：之后的领出有 R3 推演和 R5 搜索。返回改出的牌；不改变出牌时返回 null。
+   */
+  _handoffLead(state, playerIdx, ctx, candidates, pick) {
+    if (!FEAT_S22 || !S22_LEAD) return null;
+    const hand = state.players[playerIdx].hand, ti = state.trumpInfo, cfg = state.config;
+    if (hand.length <= S22_MIN_HAND || candidates.length < 2) return null;
+    const power = this._leadPower(state, playerIdx, ctx);
+    if (!power || power.me > S22_WEAK) return null;
+    const strong = power.mates.filter((m) => power.value(m) >= power.me + S22_GAP);
+    if (!strong.length) return null;
+    const gi = power.groups.findIndex((g) => g.seat === power.dealerIdx);
+    const dom = (cs) => domainOf(cs[0], ti), str = (cs) => strengthInDomain(cs[0], ti);
+    // 每个采样里，强队友手里「庄家压不住」的单元
+    const catchers = power.assignments.map((asg) => strong.map((m) => leadUnits(asg.hands[power.groups.findIndex((g) => g.seat === m)])
+      .filter((cs) => this._unitUnbeatable(cs, [asg.hands[gi]], ti))).filter((units) => units.length));
+    const canCatch = (cs) => catchers.filter((list) => list.some((units) => units.some((u) => u.length === cs.length
+      && dom(u) === dom(cs) && str(u) > str(cs)))).length / catchers.length;
+    if (canCatch(pick) >= S22_P) return null; // 原领出本来就送得到
+    const baseScore = this._scoreLead(state, playerIdx, pick, ctx), basePts = pointsOf(pick, cfg);
+    let best = null, bestScore = baseScore - S22_TOL;
+    for (const cs of candidates) {
+      const co = parseCombo(cs, ti, cfg);
+      if (!co || !['single', 'pair'].includes(co.type) || pointsOf(cs, cfg) > basePts || canCatch(cs) < S22_P) continue;
+      const s = this._scoreLead(state, playerIdx, cs, ctx);
+      if (s > bestScore) { bestScore = s; best = cs; }
+    }
+    return best;
+  }
+
+  /**
+   * S22 跟牌让牌：本墩已锁定归闲家、队友在压，本家这手（不带分的超压）会把牌权抢过来，而队友的牌权价值比自己出完这手后
+   * 高 ≥ S22_GAP 时，改成不赢这墩的跟法里打分最高的。队友的牌力只能估计，自己的是确切的。
+   * 只管不带分的超压：带分的那手本意在落袋，拿确定的分换牌权不在这里做。返回改出的牌；不改变出牌时返回 null。
+   */
+  _handoffFollow(state, playerIdx, ctx, candidates, pick) {
+    if (!FEAT_S22 || !S22_FOLLOW) return null;
+    const trick = state.currentTrick, ti = state.trumpInfo, cfg = state.config;
+    if (!trick || !trick.plays.length) return null;
+    const winner = this._currentWinnerPlay(state, trick, ti, cfg), hand = state.players[playerIdx].hand;
+    if (!winner || winner.playerIdx === playerIdx || winner.playerIdx === ctx.sdy.dealerIdx
+        || hand.length <= trick.leadCombo.n || pointsOf(pick, cfg) > 0
+        || !this._teamLocked(state, playerIdx, ctx, trick)
+        || !this._wouldWin(state, trick, playerIdx, pick, parseCombo(pick, ti, cfg))) return null;
+    const power = this._leadPower(state, playerIdx, ctx);
+    if (!power || power.value(winner.playerIdx) < power.after(pick) + S22_GAP) return null;
+    const ducks = candidates.filter((cs) => !this._wouldWin(state, trick, playerIdx, cs, parseCombo(cs, ti, cfg)));
+    if (!ducks.length) return null;
+    return ducks.reduce((best, cs) => this._scoreFollow(state, playerIdx, cs, ctx) > this._scoreFollow(state, playerIdx, best, ctx) + 1e-9 ? cs : best);
   }
 
   _cashPlan(state, playerIdx, cards_, ctx) {

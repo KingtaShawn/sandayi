@@ -1,10 +1,13 @@
 /**
- * tools/lead-handoff-prototype.js —— S22「闲家自己没实力时，把下一墩的牌权让给强牌队友」的原型（没有进产品）。
+ * tools/lead-handoff-prototype.js —— S22「闲家自己没实力时，把下一墩的牌权让给强牌队友」的原型（工具侧，不进 bundle）。
  * 2026-12-18 用户提出。录像牌上的结论：队友拿到牌权之后接下来几墩闲家确实多得分，但到收局又还了回去，
- * 终局分和胜负都不变；所以不上线。数字见 docs/AI-LONG-TERM-UPGRADE.md 的 S22 一节。
- * 原型当初写在 strategy-greedy.js / strategy-shared.js 里测的；这里把同一份代码挂在策略实例上，
- * tools/handoff-eval.js（定点评估）和 tools/lead-handoff-probe.js（描述性探针）用它复核。不进 bundle。
+ * 终局分和胜负都不变。2026-12-21 用户决定照这个打法做进产品：产品里是直译版（strategy-greedy.js 的 _handoffLead /
+ * _handoffFollow，AI_S22 缺省开），和这里的 AI_S22_DIRECT=1 逐局相同（台账 S22 一节第 10 节）。
+ * 这个文件留着做复核：原版（模拟这一墩、算净收益）、开天眼、probe 模式都只在原型里有。
+ * tools/handoff-eval.js（定点评估）和 tools/lead-handoff-probe.js（描述性探针）把它挂在策略实例上用。
  *   _handoffLead 是我自己设计的写法（模拟这一墩、算净收益）；AI_S22_DIRECT=1 是用户原话的直译版。
+ * 挂上以后它盖掉产品里的同名方法；量它的时候线上那条线要带 AI_S22=0（handoff-eval / probe 默认如此）。
+ * 数字见 docs/AI-LONG-TERM-UPGRADE.md 的 S22 一节。
  *
  * 用法：const ai = attachLeadHandoff(new SharedAttackStrategy('normal'), { AI_S22: 'probe', AI_S22_GAP: 1.5 })
  *   AI_S22：'1' 按让牌出手；'probe' 只把让牌建议记进 ai.s22Probe、不改变出牌；不传或 '0' 原样返回。

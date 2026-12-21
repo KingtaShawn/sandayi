@@ -1,5 +1,6 @@
 /**
- * tools/handoff-eval.js —— S22 让牌权的定点评估（负结果存档，原型在 tools/lead-handoff-prototype.js）。
+ * tools/handoff-eval.js —— S22 让牌权的定点评估（原型在 tools/lead-handoff-prototype.js；结论是不涨胜率，2026-12-21
+ * 起产品里按用户的决定有直译版，这里的「线上那一手」默认指不带它的打法）。
  * 线上对局里凡是 S22 想让牌的局面，记下「线上原来出什么」和「S22 想改出什么」，打完后从那个局面分别出这两手、
  * 其余照线上策略打到收局，比较庄家终局分。S22 以 AI_S22=probe 运行（只记录、不出手），对局路径和不带 S22 时完全相同；
  * 每个干预各自和真实对局比（一次只改一手）。庄家终局分差：负 = 改了之后庄家少拿分，对闲家更好。
@@ -252,6 +253,8 @@ if (!isMainThread && workerData && workerData.task === 'handoff-eval') {
   String(get('--flags', '')).split(',').map((x) => x.trim()).filter(Boolean).forEach((kv) => {
     const j = kv.indexOf('='); if (j > 0) flags[kv.slice(0, j)] = kv.slice(j + 1);
   });
+  // 产品里 2026-12-21 起有 S22（缺省开）：参照「线上那一手」指不带它的打法，要量带 S22 的线上就显式给 --flags AI_S22=1
+  if (flags.AI_S22 === undefined) flags.AI_S22 = '0';
   const variants = String(get('--variants', '默认:')).split(';').map((s, index) => {
     const i = s.indexOf(':'), f = {};
     (i < 0 ? '' : s.slice(i + 1)).split(',').map((x) => x.trim()).filter(Boolean).forEach((kv) => {

@@ -1,7 +1,8 @@
 /**
  * tools/lead-handoff-probe.js —— 闲家拿到牌权（领出权）时，这一手牌权落在哪个闲家手里更值钱；
  * 现状谁在领、队友手里的强牌能不能从公开信息预测出来。只做描述，不改策略。
- * （S22「让牌权给强牌队友」的前提调查；S22 本身是负结果，见 docs/AI-LONG-TERM-UPGRADE.md。）
+ * （S22「让牌权给强牌队友」的前提调查；S22 不涨胜率，2026-12-21 起按用户的决定做进了产品——直译版，缺省开；
+ * 这里量的「线上」默认不带它，见 docs/AI-LONG-TERM-UPGRADE.md 的 S22 一节。）
  *
  * 做法：取一个「闲家即将领出」的局面，记下当时各家手里的牌。对三个闲家座位各打一次——同样的牌、改由这家领出——
  * 照线上策略打到收局，比庄家终局分和之后几墩的得分。「谁牌强」用真实手牌算，只用于统计，不是策略能读到的信息；
@@ -548,6 +549,8 @@ if (!isMainThread && workerData && workerData.task === 'lead-probe') {
     String(get('--flags', '')).split(',').map((x) => x.trim()).filter(Boolean).forEach((kv) => {
       const j = kv.indexOf('='); if (j > 0) flags[kv.slice(0, j)] = kv.slice(j + 1);
     });
+    // 产品里 2026-12-21 起有 S22（缺省开）：这里的「线上」指不带它的那条线，要量带 S22 的线上就显式给 --flags AI_S22=1
+    if (flags.AI_S22 === undefined) flags.AI_S22 = '0';
     const count = Number(get('--count', 300)), seedStart = Number(get('--seed-start', 600001)), workers = Number(get('--workers', 14));
     const opts = { allAI: args.includes('--all-ai'), flags, minH: Number(get('--min-h', 8)), maxH: Number(get('--max-h', 22)),
       stride: Number(get('--stride', 2)), horizon: Number(get('--horizon', 4)), scenarioOnly: args.includes('--scenario-only') };
