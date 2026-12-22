@@ -5243,6 +5243,27 @@ const S22_TOL = envNumber('AI_S22_TOL', 10);
 const S22_SAMPLES = envNumber('AI_S22_SAMPLES', 16);
 const S22_PTS_W = envNumber('AI_S22_PTS_W', 0.05);
 const S22_MIN_HAND = 10;
+// S23（2026-12-22 用户指出：华哥当天 13:17 那局年狗子第 10 墩把 ♣A 垫在庄家的 ♣A 下面，庄家拿了满分）：输墩不垫现成的必赢牌。
+// 那一墩庄家领 ♣A，年狗子手里是 ♣A、♣10：♣A 和领出的牌同大压不过，但这一墩打完它就是梅花剩下的最大牌，庄家手里还有
+// 5 张梅花。贪心打分只算「这一手送几分」（♣A −6.2 对 ♣10 −47.0，满分风险和卡点两种状态下垫 10 分要罚 −50），没算 ♣A 下一墩
+// 必赢；R3 推演算对了方向（♣10 46.7 对 ♣A 50.0）但差 3.3 分够不上 8 分的改判门槛。垫 ♣10 送 10 分、下一墩用 ♣A 压住 ♣K
+// 赢回 20 分并拿到牌权，庄家终局 200 → 155（庄家照录像往下出则是 140）。
+// 规则（_keepSureTop，收尾处的一条规则）：庄家领出副牌单张、这一墩归庄家（庄家在压，本家任何一手都赢不了）、庄家手里还剩
+// ≤ S23_DEALER_MAX 张时，本家手里这一门「这一墩打完就是最大」的牌不垫——没出过的牌里既没有比它大的、也没有和它同点数的
+// 另一张（同大不压先出），且庄家没示缺这门、公开还可能有。改成不垫它的合法跟法里贪心分最高的一手，多送的分不超过 S23_MAX_PTS。
+// 只在庄家快打完时做：庄家领一门的花色是在兑现这门，下一墩多半还领它；庄家牌还多的时候留着它换不回来。
+// 录像局面（真人当庄 505 局沿录像走到 AI 闲家每个出牌点，开关前后出牌不同的，从同一局面分别出这两手、其余照线上策略打到收局）：
+// 改了 7 手，庄家终局分差（开 − 关）平均 −12.9 ± 8.2，变好 3 / 不变 3 / 变差 1（−45、−40、−15、0、0、0、+10）；摊到每局 −0.18 分，
+// 不是涨胜率的改动，是补这一类明显的误着。放宽都不如它：垫牌时任何一门都算 11 手 −8.6 ± 5.4（4 / 6 / 1）；庄家领对子时也算
+// 9 手 −8.9 ± 6.8（3 / 4 / 2）；庄家剩 ≤ 8 张 8 手 −11.3 ± 7.2；多送分上限 5 分就把今天这局漏掉了（3 手 −18.3）。
+// 残局精确搜索（手牌 ≤4 张）改过的出牌不插手；R3 推演照常跑，这一条排在它之后。
+// AI_S23=0 关闭；AI_S23_SCOPE=any 垫牌时任何一门都算（缺省 led：只管庄家领出的这一门）；AI_S23_PAIR=1 庄家领对子时也生效；
+// AI_S23_DEALER_MAX / AI_S23_MAX_PTS 调门槛。
+const FEAT_S23 = envFlag('AI_S23') !== '0';
+const S23_DEALER_MAX = envNumber('AI_S23_DEALER_MAX', 6);
+const S23_MAX_PTS = envNumber('AI_S23_MAX_PTS', 10);
+const S23_SCOPE = envFlag('AI_S23_SCOPE') || 'led';
+const S23_PAIR = envFlag('AI_S23_PAIR') === '1';
 
 /** S22：手里的对子整组、余下的散单各一组，同一张牌只算一次（handUnits 把对子和拆开的单张都列出，会重复计） */
 function leadUnits(hand) {
@@ -5676,10 +5697,10 @@ class GreedyStrategy {
       }
     }
     // R5 原有两张残局求解；3~4张在R3之后复核，保留原规划作为比较基准。
-    let endgameSolved = false, searched = false; // searched：残局精确搜索 / R3 推演已经改过出牌（S22 不插手这些位置）
+    let endgameSolved = false, searched = false, exactSolved = false; // searched：残局精确搜索 / R3 推演已经改过出牌（S22 不插手这些位置）；exactSolved：残局精确搜索改过（S23 不插手）
     if (ctx && FEAT_R5 && this.difficulty !== 'easy') {
       const r5 = this._solveEndgame(state, playerIdx, ctx);
-      if (r5) { pick = r5; endgameSolved = true; searched = true; }
+      if (r5) { pick = r5; endgameSolved = true; searched = true; exactSolved = true; }
     }
     // R3 中盘 PIMC 推演：大分墩/卡点墩的跟牌决策，仅当 rollout 期望值显著
     // 优于贪心选择（τ 阈值，小样本 EV 有噪声、贪心是大量基准校准的先验）
@@ -5690,7 +5711,7 @@ class GreedyStrategy {
     }
     if (ctx && FEAT_R5 && !endgameSolved && !ctx.sdy.isDealer && this.difficulty !== 'easy') {
       const verified = this._solveEndgame(state, playerIdx, ctx, pick);
-      if (verified) { pick = verified; searched = true; }
+      if (verified) { pick = verified; searched = true; exactSolved = true; }
     }
     if (ctx && FEAT_TEAM_FOLLOW && !ctx.sdy.isDealer && !isLead
         && this.difficulty !== 'easy') {
@@ -5726,6 +5747,7 @@ class GreedyStrategy {
       }
       pick = this._finalizeAttackerPlay(state, playerIdx, ctx, candidates, pick);
       if (this.s22HandoffLead && pick !== this.s22HandoffLead) this.s22HandoffLead = null; // 破满分的收尾改掉了这手
+      if (!isLead && !exactSolved) pick = this._keepSureTop(state, playerIdx, ctx, candidates, pick); // S23：输墩不垫现成的必赢牌
     }
     // 铁律：二次校验；失败回退首个候选
     const check = validatePlay(view, playerIdx, pick);
@@ -6929,6 +6951,48 @@ class GreedyStrategy {
     const ducks = candidates.filter((cs) => !this._wouldWin(state, trick, playerIdx, cs, parseCombo(cs, ti, cfg)));
     if (!ducks.length) return null;
     return ducks.reduce((best, cs) => this._scoreFollow(state, playerIdx, cs, ctx) > this._scoreFollow(state, playerIdx, best, ctx) + 1e-9 ? cs : best);
+  }
+
+  /**
+   * S23：本家手里「这一墩打完就是这门最大」的副牌，返回 id 集合。没出过的牌里既没有比它大的，也没有和它同点数的另一张
+   * （同大不压先出）；只算庄家没示缺、公开还可能持有的门。只用记牌器和公开持牌范围。
+   */
+  _sureTopCards(state, playerIdx, ctx, suit) {
+    const ids = new Set(), ti = state.trumpInfo, hand = state.players[playerIdx].hand;
+    if (!ctx.knowledge || !ctx.knowledge.consistent || ctx.sdy.voids.dealer.has(suit)) return ids;
+    if (ctx.knowledge.seats[ctx.sdy.dealerIdx].domains.get(suit).count.max <= 0) return ids;
+    hand.forEach((c) => {
+      if (domainOf(c, ti) === 'TRUMP' || c.suit !== suit) return;
+      // 同点数的另一张不在场上了（已出，或两张都在我手里）：之后没人能用「先出」压我
+      if (ctx.mem.remainingOfKey(`${c.suit}-${c.rank}`) !== 0) return;
+      if (this._unseenHigher(ctx.di, suit, strengthInDomain(c, ti)) > 0) return;
+      ids.add(c.id);
+    });
+    return ids;
+  }
+
+  /**
+   * S23 输墩不垫现成的必赢牌：庄家领副牌单张、这一墩归庄家且本家赢不了、庄家手里还剩 ≤ S23_DEALER_MAX 张时，
+   * 原选择垫掉了 _sureTopCards 里的牌，就改成不垫的合法跟法里贪心分最高的一手，多送的分不超过 S23_MAX_PTS。返回改出的牌；不改变时返回原选择。
+   */
+  _keepSureTop(state, playerIdx, ctx, candidates, pick) {
+    if (!FEAT_S23) return pick;
+    const ti = state.trumpInfo, cfg = state.config, trick = state.currentTrick;
+    if (!trick || !trick.plays.length || trick.leadPlayerIdx !== ctx.sdy.dealerIdx) return pick;
+    if (trick.leadCombo.isTrump || !(trick.leadCombo.type === 'single' || (S23_PAIR && trick.leadCombo.type === 'pair'))) return pick;
+    // 庄家剩牌数按公开信息算：本家还没出这一墩，各家墩前张数相同，庄家已经出了领出的 n 张（不读庄家的手牌对象）
+    if (state.players[playerIdx].hand.length - trick.leadCombo.n > S23_DEALER_MAX) return pick;
+    // 队友在压、或本家自己能赢：这一墩不归庄家，垫牌照原打分
+    if (this._currentWinnerTeam(state, trick, ti, cfg) !== 0) return pick;
+    if (candidates.some((cs) => this._wouldWin(state, trick, playerIdx, cs, parseCombo(cs, ti, cfg)))) return pick;
+    const suits = S23_SCOPE === 'led' ? [trick.leadCombo.suit] : ['S', 'H', 'C', 'D'];
+    const tops = new Set();
+    suits.forEach((s) => this._sureTopCards(state, playerIdx, ctx, s).forEach((id) => tops.add(id)));
+    if (!tops.size || !pick.some((c) => tops.has(c.id))) return pick;
+    const pickPts = pointsOf(pick, cfg);
+    const keep = candidates.filter((cs) => !cs.some((c) => tops.has(c.id)) && pointsOf(cs, cfg) <= pickPts + S23_MAX_PTS);
+    if (!keep.length) return pick;
+    return keep.reduce((best, cs) => this._scoreFollow(state, playerIdx, cs, ctx) > this._scoreFollow(state, playerIdx, best, ctx) + 1e-9 ? cs : best);
   }
 
   _cashPlan(state, playerIdx, cards_, ctx) {
