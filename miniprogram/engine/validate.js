@@ -8,7 +8,7 @@
 
 'use strict';
 
-const { parseCombo, domainOf, decomposeDomain, isPair, pointsOf, findEightOfKind } = require('./combo');
+const { parseCombo, domainOf, decomposeDomain, isPair, pairAdjacent, pointsOf, findEightOfKind, strengthInDomain } = require('./combo');
 const { cardKey, pointValue } = require('./card');
 const { validateThrow } = require('./throw');
 const { validateFollow } = require('./follow');
@@ -133,7 +133,6 @@ function pairsOf(domainCards_, trumpInfo) {
  * @returns {Array<Array<object>>} 每项为 2k 张牌的拖拉机
  */
 function tractorWindowsOf(domainCards_, trumpInfo, cfg) {
-  const { pairAdjacent } = require('./combo');
   const units = pairsOf(domainCards_, trumpInfo)
     .map((p) => ({ cards: p, head: p[0] }))
     .sort((a, b) => strengthSortKey(a.head, trumpInfo) - strengthSortKey(b.head, trumpInfo));
@@ -161,7 +160,6 @@ function tractorWindowsOf(domainCards_, trumpInfo, cfg) {
 
 /** 域内强度（复用 combo.strengthInDomain 语义）：升序排序 → 小牌在前 */
 function strengthSortKey(card, trumpInfo) {
-  const { strengthInDomain } = require('./combo');
   return strengthInDomain(card, trumpInfo);
 }
 

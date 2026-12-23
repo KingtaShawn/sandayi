@@ -22,10 +22,11 @@ const GROUPS = ['真人闲家', '同局的 AI 闲家', 'AI 闲家（真人坐庄
 const SEAT_NAME = ['', '上家（庄家第 2 个出）', '对家（庄家第 3 个出）', '下家（庄家末家）'];
 const TYPE_NAME = { single: '单张', pair: '对子', throw: '甩牌', trump: '主牌' };
 
-/** 重放一个录像文件，返回里面闲家的每一次领出；没有结算的返回 [] */
-function leadRows(dir, file) {
+/** 重放一个录像文件，返回里面闲家的每一次领出；没有结算的、开局时间晚于 before 的返回 [] */
+function leadRows(dir, file, before) {
   const rec = JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8'));
   if (!rec.settlement) return [];
+  if (before !== undefined && rec.startedAt > before) return [];
   let st = deserializeState(rec.initial);
   const human = st.players.findIndex((p) => p.isHuman), d = rec.settlement.dealerIdx;
   for (const a of rec.actions) {
@@ -69,11 +70,11 @@ function leadRows(dir, file) {
   return rows;
 }
 
-/** 读一个或多个录像目录（分号分隔） */
-function collect(dirs) {
+/** 读一个或多个录像目录（分号分隔）；before 给了就只算开局时间不晚于它的录像（台账里的数是某一次拉取的快照） */
+function collect(dirs, before) {
   const rows = [];
   for (const dir of dirs) {
-    for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.json')).sort()) rows.push(...leadRows(dir, f));
+    for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.json')).sort()) rows.push(...leadRows(dir, f, before));
   }
   return rows;
 }

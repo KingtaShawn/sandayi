@@ -59,6 +59,12 @@ function freshBackend() {
 }
 
 function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
+/** 等到 cond 成立（最多 5 秒）：init() 的登录链路不返回 Promise，固定 sleep 在机器忙时不够 */
+async function until(cond) {
+  for (const end = Date.now() + 5000; !cond(); await sleep(5)) {
+    if (Date.now() > end) throw new Error('等待超时');
+  }
+}
 
 test('小程序云层全链路：降级游客 → 上云 → 绑定 → 满分进榜 → 换设备登录拉回', async () => {
   const backend = freshBackend();
@@ -73,7 +79,7 @@ test('小程序云层全链路：降级游客 → 上云 → 绑定 → 满分�
   fakeWx.setStorageSync('tractor:maxBids', '2');
 
   Cloud.init();
-  await sleep(50); // wx.login 异步 → /auth/wx 501（未配 WX_APPID）→ 降级 /auth/guest
+  await until(() => Cloud.state() === 'guest'); // wx.login 异步 → /auth/wx 501（未配 WX_APPID）→ 降级 /auth/guest
   assert.strictEqual(Cloud.state(), 'guest', 'wx 接口未配 → 降级游客建档');
   assert.ok(Cloud.uid().startsWith('u'));
   assert.ok(String(fakeWx.getStorageSync('cloud:token')).includes('.'), 'token 已落 wx storage');
@@ -119,7 +125,7 @@ test('小程序旧榜缓存不覆盖服务端已确认成绩，较高累计值�
   Cloud._test.reset();
   Cloud._test.setBase('http://localhost');
   Cloud.init();
-  await sleep(50);
+  await until(() => Cloud.state() === 'guest');
   const uid = Cloud.uid();
   await backend.KV.put('lb:global', JSON.stringify([{ uid, nick: Cloud.nick(), maxBids: 8, rounds: 200 }]));
   fakeWx.setStorageSync('tractor:maxBids', '6');

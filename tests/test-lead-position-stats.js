@@ -34,7 +34,8 @@ test('本机有录像牌时，台账 S21 一节引用的数能原样算出来（
   const top = path.resolve(__dirname, '../replay-data'), hold = path.join(top, 'holdout');
   const has = (dir) => fs.existsSync(dir) && fs.readdirSync(dir).some((f) => f.endsWith('.json'));
   if (!has(top) || !has(hold)) return; // 没拉过牌谱（CI 上没有录像牌）就不查
-  const rows = collect([top, hold]);
+  // 台账里的数是 2026-12-18 那次拉取的快照（开局时间不晚于当天 13:00 的牌）；之后拉的牌不计，否则本机重新拉过以后对不上
+  const rows = collect([top, hold], Date.UTC(2026, 11, 18, 5));
   const human = rows.filter((r) => r.who === '真人闲家'), fresh = human.filter((r) => r.kind !== 'trump' && r.fresh);
   assert.equal(human.length, 428, '真人闲家领出 428 次');
   assert.equal(new Set(human.map((r) => r.deal)).size, 140, '来自 140 副牌');

@@ -17,7 +17,8 @@
 
 const { canBid, classifyBidCards, bidPriority, currentPriority, bidWindowOpen, canScoreBid } = require('../engine/bid');
 const { validatePlay, validateBury } = require('../engine/validate');
-const { parseCombo } = require('../engine/combo');
+const { parseCombo, domainOf } = require('../engine/combo');
+const { isEffectiveTrumpFollow } = require('../engine/follow');
 const { resolveTrick } = require('../engine/trick');
 const { settleRound } = require('../engine/settle');
 const { buildTrumpInfo } = require('../engine/trump');
@@ -494,8 +495,7 @@ function doPlay(s, action) {
   } else {
     const lead = s.currentTrick.leadCombo;
     const combo = parseCombo(cards_, s.trumpInfo, cfg);
-    const isTrumpPlay = cards_.every((c) => require('../engine/combo').domainOf(c, s.trumpInfo) === 'TRUMP');
-    const { isEffectiveTrumpFollow } = require('../engine/follow');
+    const isTrumpPlay = cards_.every((c) => domainOf(c, s.trumpInfo) === 'TRUMP');
     const effective = isTrumpPlay && !lead.isTrump
       ? isEffectiveTrumpFollow(lead, cards_, s.trumpInfo, cfg) : false;
     s.currentTrick.plays.push({

@@ -2106,7 +2106,7 @@ __def("engine/validate", function (exports, __require, module) {
 
 'use strict';
 
-const { parseCombo, domainOf, decomposeDomain, isPair, pointsOf, findEightOfKind } = __require('engine/combo');
+const { parseCombo, domainOf, decomposeDomain, isPair, pairAdjacent, pointsOf, findEightOfKind, strengthInDomain } = __require('engine/combo');
 const { cardKey, pointValue } = __require('engine/card');
 const { validateThrow } = __require('engine/throw');
 const { validateFollow } = __require('engine/follow');
@@ -2231,7 +2231,6 @@ function pairsOf(domainCards_, trumpInfo) {
  * @returns {Array<Array<object>>} 每项为 2k 张牌的拖拉机
  */
 function tractorWindowsOf(domainCards_, trumpInfo, cfg) {
-  const { pairAdjacent } = __require('engine/combo');
   const units = pairsOf(domainCards_, trumpInfo)
     .map((p) => ({ cards: p, head: p[0] }))
     .sort((a, b) => strengthSortKey(a.head, trumpInfo) - strengthSortKey(b.head, trumpInfo));
@@ -2259,7 +2258,6 @@ function tractorWindowsOf(domainCards_, trumpInfo, cfg) {
 
 /** 域内强度（复用 combo.strengthInDomain 语义）：升序排序 → 小牌在前 */
 function strengthSortKey(card, trumpInfo) {
-  const { strengthInDomain } = __require('engine/combo');
   return strengthInDomain(card, trumpInfo);
 }
 
@@ -3338,7 +3336,8 @@ __def("core/statemachine", function (exports, __require, module) {
 
 const { canBid, classifyBidCards, bidPriority, currentPriority, bidWindowOpen, canScoreBid } = __require('engine/bid');
 const { validatePlay, validateBury } = __require('engine/validate');
-const { parseCombo } = __require('engine/combo');
+const { parseCombo, domainOf } = __require('engine/combo');
+const { isEffectiveTrumpFollow } = __require('engine/follow');
 const { resolveTrick } = __require('engine/trick');
 const { settleRound } = __require('engine/settle');
 const { buildTrumpInfo } = __require('engine/trump');
@@ -3815,8 +3814,7 @@ function doPlay(s, action) {
   } else {
     const lead = s.currentTrick.leadCombo;
     const combo = parseCombo(cards_, s.trumpInfo, cfg);
-    const isTrumpPlay = cards_.every((c) => __require('engine/combo').domainOf(c, s.trumpInfo) === 'TRUMP');
-    const { isEffectiveTrumpFollow } = __require('engine/follow');
+    const isTrumpPlay = cards_.every((c) => domainOf(c, s.trumpInfo) === 'TRUMP');
     const effective = isTrumpPlay && !lead.isTrump
       ? isEffectiveTrumpFollow(lead, cards_, s.trumpInfo, cfg) : false;
     s.currentTrick.plays.push({
@@ -4959,6 +4957,7 @@ __def("ai/strategy-greedy", function (exports, __require, module) {
 
 const { legalMoves, validatePlay } = __require('engine/validate');
 const { parseCombo, domainOf, pointsOf, strengthInDomain } = __require('engine/combo');
+const { resolveTrick } = __require('engine/trick');
 const { pointValue, sortHand } = __require('engine/card');
 const { buildMemory } = __require('ai/memory');
 const { buildPublicKnowledge } = __require('ai/public-knowledge');
@@ -6060,7 +6059,6 @@ class GreedyStrategy {
     const h = state.players[playerIdx].hand.length;
     // 末家无需猜暗牌，本墩归属和分值可直接由引擎精确裁决。
     if (trick.plays.length === 3) {
-      const { resolveTrick } = __require('engine/trick');
       return candidates.map((cards) => {
         const probe = { ...trick, plays: trick.plays.concat([{ playerIdx, cards,
           combo: parseCombo(cards, ti, cfg) }]) };
@@ -7779,7 +7777,6 @@ class GreedyStrategy {
     let done = null;
     if (ss.currentTrick.plays.length === 4) {
       snapshot = ss.currentTrick;
-      const { resolveTrick } = __require('engine/trick');
       resolveTrick(ss.currentTrick, ss.trumpInfo, ss.config);
       done = { winnerIdx: snapshot.winnerIdx, points: snapshot.points };
       ss.tricks.push(done);
@@ -7822,7 +7819,7 @@ class GreedyStrategy {
         seat = this._nextSeat(ss, seat);
       }
       const trick = { leadPlayerIdx: plays[0].playerIdx, leadCombo: plays[0].combo, plays };
-      const result = __require('engine/trick').resolveTrick(trick, ss.trumpInfo, ss.config);
+      const result = resolveTrick(trick, ss.trumpInfo, ss.config);
       return this._r5TerminalOf({ ...ss, tricks: ss.tricks.concat(result) });
     }
     const alphaStart = alpha, betaStart = beta;
@@ -8313,7 +8310,6 @@ class GreedyStrategy {
 
   /** 我这样出能否赢下当前墩（resolveTrick 探针，精确到引擎规则） */
   _wouldWin(state, trick, playerIdx, cards_, combo) {
-    const { resolveTrick } = __require('engine/trick');
     try {
       const probe = {
         leadPlayerIdx: trick.leadPlayerIdx,
@@ -8332,18 +8328,15 @@ class GreedyStrategy {
   }
 
   _maxStrength(cards_, ti) {
-    const { strengthInDomain } = __require('engine/combo');
     return Math.max(...cards_.map((c) => strengthInDomain(c, ti)));
   }
 
   _isBiggestSingle(cards_, domainCards_, ti) {
-    const { strengthInDomain } = __require('engine/combo');
     const s = strengthInDomain(cards_[0], ti);
     return domainCards_.every((c) => strengthInDomain(c, ti) <= s);
   }
 
   _isBiggestPair(cards_, domainCards_, ti) {
-    const { strengthInDomain } = __require('engine/combo');
     const s = strengthInDomain(cards_[0], ti);
     const higher = domainCards_.filter((c) => strengthInDomain(c, ti) > s);
     if (higher.length === 0) return true;
@@ -8368,7 +8361,6 @@ class GreedyStrategy {
 
   /** 墩内当前最大者的出牌记录（PlayRecord|null），resolveTrick 探针裁决 */
   _currentWinnerPlay(state, trick, ti, cfg) {
-    const { resolveTrick } = __require('engine/trick');
     const probe = {
       leadPlayerIdx: trick.leadPlayerIdx,
       leadCombo: trick.leadCombo,

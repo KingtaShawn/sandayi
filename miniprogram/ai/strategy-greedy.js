@@ -28,6 +28,7 @@
 
 const { legalMoves, validatePlay } = require('../engine/validate');
 const { parseCombo, domainOf, pointsOf, strengthInDomain } = require('../engine/combo');
+const { resolveTrick } = require('../engine/trick');
 const { pointValue, sortHand } = require('../engine/card');
 const { buildMemory } = require('./memory');
 const { buildPublicKnowledge } = require('./public-knowledge');
@@ -1129,7 +1130,6 @@ class GreedyStrategy {
     const h = state.players[playerIdx].hand.length;
     // 末家无需猜暗牌，本墩归属和分值可直接由引擎精确裁决。
     if (trick.plays.length === 3) {
-      const { resolveTrick } = require('../engine/trick');
       return candidates.map((cards) => {
         const probe = { ...trick, plays: trick.plays.concat([{ playerIdx, cards,
           combo: parseCombo(cards, ti, cfg) }]) };
@@ -2848,7 +2848,6 @@ class GreedyStrategy {
     let done = null;
     if (ss.currentTrick.plays.length === 4) {
       snapshot = ss.currentTrick;
-      const { resolveTrick } = require('../engine/trick');
       resolveTrick(ss.currentTrick, ss.trumpInfo, ss.config);
       done = { winnerIdx: snapshot.winnerIdx, points: snapshot.points };
       ss.tricks.push(done);
@@ -2891,7 +2890,7 @@ class GreedyStrategy {
         seat = this._nextSeat(ss, seat);
       }
       const trick = { leadPlayerIdx: plays[0].playerIdx, leadCombo: plays[0].combo, plays };
-      const result = require('../engine/trick').resolveTrick(trick, ss.trumpInfo, ss.config);
+      const result = resolveTrick(trick, ss.trumpInfo, ss.config);
       return this._r5TerminalOf({ ...ss, tricks: ss.tricks.concat(result) });
     }
     const alphaStart = alpha, betaStart = beta;
@@ -3382,7 +3381,6 @@ class GreedyStrategy {
 
   /** 我这样出能否赢下当前墩（resolveTrick 探针，精确到引擎规则） */
   _wouldWin(state, trick, playerIdx, cards_, combo) {
-    const { resolveTrick } = require('../engine/trick');
     try {
       const probe = {
         leadPlayerIdx: trick.leadPlayerIdx,
@@ -3401,18 +3399,15 @@ class GreedyStrategy {
   }
 
   _maxStrength(cards_, ti) {
-    const { strengthInDomain } = require('../engine/combo');
     return Math.max(...cards_.map((c) => strengthInDomain(c, ti)));
   }
 
   _isBiggestSingle(cards_, domainCards_, ti) {
-    const { strengthInDomain } = require('../engine/combo');
     const s = strengthInDomain(cards_[0], ti);
     return domainCards_.every((c) => strengthInDomain(c, ti) <= s);
   }
 
   _isBiggestPair(cards_, domainCards_, ti) {
-    const { strengthInDomain } = require('../engine/combo');
     const s = strengthInDomain(cards_[0], ti);
     const higher = domainCards_.filter((c) => strengthInDomain(c, ti) > s);
     if (higher.length === 0) return true;
@@ -3437,7 +3432,6 @@ class GreedyStrategy {
 
   /** 墩内当前最大者的出牌记录（PlayRecord|null），resolveTrick 探针裁决 */
   _currentWinnerPlay(state, trick, ti, cfg) {
-    const { resolveTrick } = require('../engine/trick');
     const probe = {
       leadPlayerIdx: trick.leadPlayerIdx,
       leadCombo: trick.leadCombo,
