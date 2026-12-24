@@ -5263,6 +5263,37 @@ const S23_DEALER_MAX = envNumber('AI_S23_DEALER_MAX', 6);
 const S23_MAX_PTS = envNumber('AI_S23_MAX_PTS', 10);
 const S23_SCOPE = envFlag('AI_S23_SCOPE') || 'led';
 const S23_PAIR = envFlag('AI_S23_PAIR') === '1';
+// S24（2026-12-23 用户指出：华哥当天 12:24 那局「AI 闲家又打错了不舍得出分，导致最后一手给庄家扣底」）：残局复核（_solveEndgame，
+// 闲家手牌 3~4 张）里，原计划在完全信息搜索里每份假设都输掉合同时，不再要求策略模拟先筛出显著的挑战者。
+// 那一局庄家 105 / 110，底牌 20 分，输在相邻的两手：
+//   第 15 墩庄家领 ♥J，三毛玉喂 ♠5，没用 ♦2 将吃拿牌权、下一墩领小王逼掉庄家唯一的主——将吃则庄家 105（闲家胜），喂则 155。
+//     精确搜索 32 份假设里 ♦2 全赢、♠5 全输；策略模拟（无记牌的贪心）赢了这墩后不会去领小王，四种出法均值几乎一样（101.0 对 100.5），
+//     过不了「rollout 上先显著」这道门，精确搜索根本没跑，回到贪心分（送 5 分的 ♠5 −10.5，也高于将吃 −21.7：赢墩 +20 − 牌力 9.7 −
+//     末墩储备 14 − 无分墩不烧主 18，两项罚的都是「把主花在没分的墩上」，没算拿到牌权之后领小王清主）。
+//   第 16 墩（用户 2026-12-24 说明的那一手：「走到最后一手的时候，几乎就能判断出底牌有多少分，这时候保留实力扣底是更划算的，
+//     前一手给庄家丢一些分更合理」）庄家小王将吃，三毛玉 小王 ♦2 ♠10 垫了主牌 ♦2、留住 ♠10，末墩没有两张主牌压不住 ♥K ♥7，
+//     10 分连底牌 20 分归庄家；垫 ♠10 则闲家拿底，庄家 155 → 115（庄家只差 5 分，这一手不改变胜负，改变的是底牌归谁、40 分）。
+//     贪心本来选的就是 ♠10，是 R3 推演把它改成 ♦2 的：模拟以为留 ♠10 还有机会赢（-100.5 对 +100.5），精确搜索 32 份全是输
+//     （104.5 对 100.5），且按胜负算时两手的差被压成 4 分，够不上复核的门槛。
+// 这道门实战里几乎不放行：录像上 1550 个手牌 3~4 张的出牌点，它只放行 5 次。
+// 规则（_rescueCertainLoss，两段）：
+//   ① 原计划每份假设都输、另一手在 ≥ S24_MIN_WIN 的假设里赢、策略模拟均值不比原计划差过 S24_SLACK → 换成它（能赢就赢）。
+//   ② 没有每份都赢的一手：另有一手在每一份假设里都严格好于原计划、均值好过 S24_MARGIN_MIN → 换成它。末墩赢家收底，这一条做的
+//      就是「留主牌抢末墩、扣底，前一手把分垫给庄家」。只在打完手里至多剩 S24_MARGIN_REST 张时做。
+// 先找「每份假设都赢 / 都更好」的那一手（多数出法第一份假设就排除，便宜），找到后再证实原计划确实全输。
+// 录像局面（真人当庄 507 局沿录像走到 AI 闲家每个手牌 3~4 张的出牌点，tools/certain-loss-eval.js）：换了 3 手——上面两手，加
+// 华哥-mxx463u2… 第 15 墩领 ♥A → ♣9（照录像 100 → 70）；其余 1547 手开关前后相同。整局重放（507 副）真人当庄模式逐局相同，
+// 全 AI 模式改 1 副（闲家 85 → 95，由赢变输）。不限定「剩 ≤ 2 张」时，4 张的出牌点里第二段多花 0.3~1.3 秒的有 25 个；限定后
+// 平均耗时和只开第一段一样。
+// AI_S24=0 关；AI_S24_MIN_WIN（缺省 1：每份假设都赢）；AI_S24_SLACK（缺省 2：策略模拟均值按 ±100 + 0.1×分差计，一份假设的
+// 输赢翻转至少差 200/32 = 6.25，容差 2 只放过「输赢相同、分差不同」的噪声）；AI_S24_MARGIN=0 关第二段；
+// AI_S24_MARGIN_MIN（缺省 0.5 = 5 分）；AI_S24_MARGIN_REST（缺省 2）。
+const FEAT_S24 = envFlag('AI_S24') !== '0';
+const S24_MIN_WIN = envNumber('AI_S24_MIN_WIN', 1);
+const S24_SLACK = envNumber('AI_S24_SLACK', 2);
+const S24_MARGIN = envNumber('AI_S24_MARGIN', 1);
+const S24_MARGIN_MIN = envNumber('AI_S24_MARGIN_MIN', 0.5);
+const S24_MARGIN_REST = envNumber('AI_S24_MARGIN_REST', 2); // 这一墩打完手里至多剩几张才做第二段
 
 /** S22：手里的对子整组、余下的散单各一组，同一张牌只算一次（handUnits 把对子和拆开的单张都列出，会重复计） */
 function leadUnits(hand) {
@@ -7518,7 +7549,10 @@ class GreedyStrategy {
           if (mean < bestMean) { challenger = cards; bestMean = mean; }
         }
         if (challenger === reference || !this._endgameEvidence(outcomes.get(reference)
-          .map((v, i) => v - outcomes.get(challenger)[i]))) return null;
+            .map((v, i) => v - outcomes.get(challenger)[i]))) {
+          // S24：策略模拟没筛出挑战者，但原计划在完全信息搜索里可能每份假设都输——这时再搜一遍（_rescueCertainLoss）
+          return this._rescueCertainLoss(state, ctx, playerIdx, seats, assignments, reference, rootPruned, outcomes, h, remainingPts, isDealerView);
+        }
         rootPruned = [reference, challenger];
       }
       const budget = { n: 0 };
@@ -7564,6 +7598,80 @@ class GreedyStrategy {
       if (e && e.r5Abort) return null; // 节点超限 → 回退贪心
       return null; // 其余异常同样静默回退（求解器是增强件，不挡出牌）
     }
+  }
+
+  /**
+   * S24 必输时再搜一遍：原计划（贪心 / 推演选的那手）在策略模拟上没有显著的挑战者，但在完全信息搜索里每一份假设都输掉合同。
+   * 原计划已经无路可走，策略模拟这道稳定性过滤在这里没有保护对象。只对闲家、合同未定（按胜负算）时做。
+   *   ① 另有一手在 ≥ S24_MIN_WIN 的假设里赢下合同、策略模拟的均值又不比原计划差过 S24_SLACK → 换成它。
+   *   ②（S24_MARGIN）没有每份都赢的一手：输也挑输得最少的——另有一手在每一份假设里都严格好于原计划、均值好过 S24_MARGIN_MIN
+   *      就换成它。末墩赢家收底，所以这一条做的就是「留主牌抢末墩、扣底，前一手把分垫给庄家」。
+   * 先找「每份假设都赢 / 都更好」的那一手（多数出法在第一份假设里就排除，便宜），找到后再证实原计划确实每份假设都输。
+   * 同一份假设的搜索缓存各手共用；总节点预算照旧，超限整体放弃。
+   * @returns {Array<object>|null} 改出的牌；不改变时返回 null
+   */
+  _rescueCertainLoss(state, ctx, playerIdx, seats, assignments, reference, cands, outcomes, h, remainingPts, isDealerView) {
+    if (!FEAT_S24 || isDealerView || !this._useWinObjective(ctx, h, remainingPts)) return null;
+    const cfg = state.config, ti = state.trumpInfo;
+    const budget = { n: 0 };
+    const caches = assignments.map(() => ({ positions: new Map(), moves: new Map() }));
+    const need = Math.min(assignments.length, Math.ceil(S24_MIN_WIN * assignments.length));
+    const mean = (values) => values.reduce((n, v) => n + v, 0) / values.length;
+    /** 这一手在第 i 份假设里搜到底的值（窗口 alpha~beta）。winObjective 下 V ≥ 100 ⇔ 庄家成庄 */
+    const valueIn = (cards, i, alpha, beta) => {
+      const asg = assignments[i];
+      const ss = this._r5SimState(state, ctx, playerIdx, seats, asg,
+        asg.bottom.reduce((s, c) => s + pointValue(c, cfg), 0));
+      ss.winObjective = true;
+      ss.exactEndgame = h > 2;
+      ss.endgameCache = caches[i].positions;
+      ss.endgameMoveCache = caches[i].moves;
+      this._r5Apply(ss, playerIdx, cards, parseCombo(cards, ti, cfg));
+      let next;
+      if (ss.currentTrick) next = this._nextSeat(ss, playerIdx);
+      else next = ss.tricks[ss.tricks.length - 1].winnerIdx;
+      return this._r5Search(ss, next, budget, alpha, beta);
+    };
+    /**
+     * wantWin：这一手在 ≥ need 份假设里赢下合同；否则：在 ≥ need 份假设里输掉合同。不够数的假设一多就提前停，返回 false。
+     * 这里只问「庄家成不成庄」这一个比特：搜索窗口收到 100 分两侧（V 的步长是 0.1），fail-soft 返回的仍是真实子节点的值，
+     * 按 ≥ 100 / < 100 分类；缓存里存的是上下界，换窗口复用不受影响。
+     */
+    const worlds = (cards, wantWin) => {
+      let off = 0;
+      for (let i = 0; i < assignments.length; i++) {
+        const v = valueIn(cards, i, wantWin ? -100.05 : 99.95, 100.05);
+        if (wantWin ? v >= 100 : v < 100) { if (++off > assignments.length - need) return false; }
+      }
+      return true;
+    };
+    const refRollout = mean(outcomes.get(reference));
+    const byRollout = cands.filter((cards) => cards !== reference)
+      .sort((a, b) => mean(outcomes.get(a)) - mean(outcomes.get(b)) || cands.indexOf(a) - cands.indexOf(b));
+    // ① 能赢就赢
+    const winner = byRollout.find((cards) => mean(outcomes.get(cards)) <= refRollout + S24_SLACK && worlds(cards, true));
+    if (winner) return worlds(reference, false) ? winner : null;
+    // ② 只在「这一墩打完手里至多剩 S24_MARGIN_REST 张」时做（最后一墩就在下一墩）。剩 3 张的搜索树大一个量级：
+    //    录像上 4 张的出牌点里它多花 0.3~1.3 秒的有 25 个，3 张的最多 0.1 秒。
+    if (!S24_MARGIN || state.players[playerIdx].hand.length - reference.length > S24_MARGIN_REST) return null;
+    if (!worlds(reference, false)) return null; // 原计划不是每份假设都输：没有可救的，保留原计划
+    // ② 必输：挑每一份假设里都严格好于原计划的一手（按贪心分从高往低找，找到就换）
+    const refValues = assignments.map((_, i) => valueIn(reference, i, -Infinity, Infinity));
+    const isLead = !state.currentTrick || !state.currentTrick.plays.length;
+    const better = cands.filter((cards) => cards !== reference)
+      .sort((a, b) => (isLead ? this._scoreLead(state, playerIdx, b, ctx) - this._scoreLead(state, playerIdx, a, ctx)
+        : this._scoreFollow(state, playerIdx, b, ctx) - this._scoreFollow(state, playerIdx, a, ctx)) || cands.indexOf(a) - cands.indexOf(b))
+      .find((cards) => {
+        let sum = 0;
+        for (let i = 0; i < assignments.length; i++) {
+          // 窗口上界压在原计划这一份的值上：不比它好就立刻停
+          const v = valueIn(cards, i, -Infinity, refValues[i]);
+          if (v >= refValues[i]) return false;
+          sum += v;
+        }
+        return refValues.length && sum / refValues.length <= mean(refValues) - S24_MARGIN_MIN;
+      });
+    return better || null;
   }
 
   /**
