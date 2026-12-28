@@ -24,6 +24,12 @@ function memKv() {
     get: async (k) => (m.has(k) ? m.get(k) : null),
     put: async (k, v) => { m.set(k, String(v)); },
     delete: async (k) => { m.delete(k); },
+    // 游标 = 上一页最后一个键名（真实 KV 的游标不透明，这里只保证「接着往后翻」）
+    list: async ({ prefix, limit, cursor }) => {
+      const names = [...m.keys()].filter(k => k.startsWith(prefix) && (!cursor || k > cursor)).sort();
+      const keys = names.slice(0, limit).map(name => ({ name }));
+      return { keys, list_complete: names.length <= limit, cursor: keys.at(-1)?.name };
+    },
     _m: m
   };
 }
@@ -326,4 +332,141 @@ test('按名公开全部现有与新增牌局，匿名可发现；撤回和分�
   assert.equal((await api.dispatch(new Request(first.next), env)).status, 404);
   assert.deepEqual((await (await read('?accounts=1')).json()).names, ['其他账号']);
   assert.ok(await env.KV.get('replay:' + user.uid + ':new'));
+});
+
+/* ---------- 战绩积分规则升级（rewards.js） ---------- */
+
+const statsLib = require('../miniprogram/services/stats.js');
+const fs = require('node:fs');
+const path = require('node:path');
+
+/** 第 1 版规则留下的记录：±1/±2，没存叫分。 */
+function v1Record(settleId, myTeamWon, attackPoints) {
+  return { settleId, roundNo: 1, myTeamWon, rewardPoints: myTeamWon ? 1 : -1, rewardMultiplier: 1, rewardTotal: 0, passedA: false, attackPoints, tricksCount: 16 };
+}
+/** 一份打完的牌谱原文：局号/种子在开头的 initial 里，结算在文末。 */
+function replayRaw(seed, roundNo, dealerIdx, contractScore, dealerPoints) {
+  return JSON.stringify({ version: 1, id: 'g' + seed + '-' + roundNo, startedAt: 1, fromDeal: true,
+    initial: { schemaVersion: 1, config: { gameMode: 'san_da_yi' }, roundNo, players: [{ isHuman: true, name: '我' }], seed },
+    actions: [{ type: 'PLAY', playerIdx: 0, played: [1, 2] }],
+    phase: 'SCORING', settlement: { mode: 'san_da_yi', dealerIdx, contractScore, dealerPoints, attackerPoints: 200 - dealerPoints,
+      winnerTeam: dealerPoints >= contractScore ? 'dealer' : 'attackers' } });
+}
+const decodeStats = (raw) => JSON.parse(JSON.parse(raw)); // H5 存的是数组的 JSON 再 stringify 一层
+const putStats = (env, token, stats, at = Date.now(), extra) => api.handleSyncPut(mkReq('PUT', '/api/sync', {
+  save: { updatedAt: at, data: Object.assign({ 'tractor:stats': JSON.stringify(JSON.stringify(stats)) }, extra) }
+}, token), env);
+
+test('后端用的积分规则是 miniprogram/services/stats.js 的原样副本（build:h5 会重新拷贝）', () => {
+  const read = (p) => fs.readFileSync(path.join(__dirname, '..', p), 'utf8').replace(/\r\n/g, '\n');
+  assert.equal(read('h5/functions/api/_lib/stats.js'), read('miniprogram/services/stats.js'),
+    '两份不一致：跑一次 npm run build:h5（或 node tools/build-h5.js）再提交');
+});
+
+test('老规则战绩上云即换算：保住 H5 双重字符串格式，其他键不动，换算结果回传客户端', async () => {
+  const { env, token, user } = await mkGuest();
+  const records = [Object.assign(v1Record('1:1', true, 60), { rewardTotal: 1 }), v1Record('1:2', false, 150)];
+  const at = 1700000000000;
+  const first = await json(await putStats(env, token, records, at, { 'tractor:settings': '"{}"' }));
+  const stored = JSON.parse(await env.KV.get('save:' + user.uid));
+  assert.equal(stored.updatedAt, at);
+  assert.equal(stored.data['tractor:settings'], '"{}"');
+  assert.deepEqual(stored.scan, { cursor: null, done: true }, '没有牌谱：翻一遍就完');
+  const expected = statsLib.migrateRewardRecords(records).records;
+  const actual = decodeStats(stored.data['tractor:stats']);
+  assert.deepEqual(actual, expected);
+  assert.deepEqual([actual[0].rewardRule, actual[0].rewardBasis, actual[0].rewardPointsV1], [2, 'start-bid', 1],
+    '没牌谱的老局按缺省口径（起叫 90）估，原积分留在 rewardPointsV1');
+  assert.equal(typeof JSON.parse(stored.data['tractor:stats']), 'string');
+  assert.equal(first.stats, stored.data['tractor:stats'], '与客户端送来的不同才回传');
+  assert.equal(first.scanPending, undefined);
+  // 客户端把回传的战绩再送上来：字节不变，不再回传
+  const again = await json(await api.handleSyncPut(mkReq('PUT', '/api/sync', {
+    save: { updatedAt: at + 1, data: { 'tractor:stats': first.stats } } }, token), env));
+  assert.equal(again.stats, undefined);
+  assert.equal(decodeStats((await json(await api.handleSyncGet(mkReq('GET', '/api/sync', undefined, token), env))).save.data['tractor:stats']).length, 2);
+});
+
+test('认不出的战绩内容原样保存，不回传', async () => {
+  const { env, token, user } = await mkGuest();
+  for (const raw of ['"[1]"', 'not json', '[{"x":1}]', '42']) {
+    const r = await json(await putStats(env, token, null, Date.now(), { 'tractor:stats': raw }));
+    assert.equal(r.stats, undefined);
+    assert.equal(JSON.parse(await env.KV.get('save:' + user.uid)).data['tractor:stats'], raw);
+  }
+});
+
+test('牌谱分批找回叫分：每批 30 份，scanPending 让客户端接着同步；翻完后不再列牌谱', async () => {
+  const { env, token, user } = await mkGuest();
+  for (let i = 0; i < 45; i++) await env.KV.put('replay:' + user.uid + ':g' + String(i).padStart(3, '0'), replayRaw(1000 + i, 1, 0, 90, 110));
+  await env.KV.put('replay:' + user.uid + ':zzz-unfinished', replayRaw(2000, 1, 0, 90, 110).replace(/"settlement":\{.*\}\}$/, '"settlement":null}'));
+  await env.KV.put('replay:other-user:g000', replayRaw(1044, 1, 0, 90, 110)); // 别人的牌谱不碰
+  const records = [v1Record('1000:1', true, 90), v1Record('1044:1', true, 90), v1Record('9999:1', true, 90)];
+  const listed = [];
+  const list = env.KV.list;
+  env.KV.list = async (opts) => { listed.push(opts); return list(opts); };
+
+  const first = await json(await putStats(env, token, records));
+  assert.equal(first.scanPending, true);
+  let save = JSON.parse(await env.KV.get('save:' + user.uid));
+  assert.equal(save.scan.done, false);
+  assert.equal(save.scan.cursor, 'replay:' + user.uid + ':g029');
+  let rows = decodeStats(save.data['tractor:stats']);
+  assert.deepEqual([rows[0].rewardPoints, rows[0].rewardBasis, rows[0].contractScore], [30, 'replay', 90], '第一批翻到 1000:1：坐庄叫 90 拿 110 → +10 + 20');
+  assert.equal(rows[1].rewardBasis, 'start-bid', '1044:1 在第二批，这一轮先按缺省口径估');
+  assert.equal(rows[0].rewardTotal, 30, '累计余额从这条起按新积分重排');
+
+  const second = await json(await putStats(env, token, records));
+  assert.equal(second.scanPending, undefined);
+  save = JSON.parse(await env.KV.get('save:' + user.uid));
+  assert.deepEqual(save.scan, { cursor: null, done: true });
+  rows = decodeStats(save.data['tractor:stats']);
+  assert.deepEqual([rows[1].rewardPoints, rows[1].rewardBasis], [30, 'replay']);
+  assert.deepEqual([rows[2].rewardPoints, rows[2].rewardBasis], [30, 'start-bid'], '没有牌谱的局保持缺省口径的估值');
+  assert.equal(listed.length, 2);
+  assert.deepEqual(listed.map(o => o.cursor), [undefined, 'replay:' + user.uid + ':g029']);
+
+  const third = await json(await putStats(env, token, records));
+  assert.equal(listed.length, 2, '翻完以后不再列牌谱');
+  assert.equal(third.scanPending, undefined);
+  assert.equal(third.stats, second.stats, '同一份老记录每次换算结果相同');
+  const got = await json(await api.handleSyncGet(mkReq('GET', '/api/sync', undefined, token), env));
+  assert.equal(got.scanPending, false);
+  assert.equal(got.save.scan.done, true);
+});
+
+test('GET 也会翻一批牌谱并把换算结果写回；换算出错不影响档案收发', async () => {
+  const { env, token, user } = await mkGuest();
+  for (let i = 0; i < 35; i++) await env.KV.put('replay:' + user.uid + ':g' + String(i).padStart(3, '0'), replayRaw(1000 + i, 1, 1, 100, 60));
+  await putStats(env, token, [v1Record('1034:1', true, 140)], 1700000000000, { marker: 'x' });
+  // 上面这一次 PUT 已翻第一批（30 份）；GET 翻第二批并写回
+  let got = await json(await api.handleSyncGet(mkReq('GET', '/api/sync', undefined, token), env));
+  assert.equal(got.scanPending, false);
+  const rows = decodeStats(JSON.parse(await env.KV.get('save:' + user.uid)).data['tractor:stats']);
+  assert.deepEqual([rows[0].rewardPoints, rows[0].rewardBasis, rows[0].dealerIdx], [50, 'replay', 1], '庄家（1 号位）叫 100 拿 60 垮庄 −50，我是闲家 +50');
+  assert.equal(JSON.parse(await env.KV.get('save:' + user.uid)).data.marker, 'x');
+
+  const broken = await mkGuest();
+  broken.env.KV.list = async () => { throw new Error('KV list 不可用'); };
+  const r = await putStats(broken.env, broken.token, [v1Record('1:1', true, 60)]);
+  assert.equal(r.status, 200);
+  assert.equal((await json(r)).kept, 'client');
+  assert.ok(await broken.env.KV.get('save:' + broken.user.uid));
+});
+
+test('旧客户端重传没叫分的旧记录时，服务端已从牌谱补过的精确值不丢', async () => {
+  const { env, token, user } = await mkGuest();
+  await env.KV.put('replay:' + user.uid + ':g1', replayRaw(5, 2, 0, 90, 110));
+  const records = [v1Record('5:2', true, 90)];
+  const at = 1700000000000;
+  await putStats(env, token, records, at);
+  // 旧版页面（还在用 ±1/±2）又打了一局后整体重传：老记录没有叫分字段
+  const stale = records.concat([v1Record('5:3', false, 30)]);
+  const r = await json(await putStats(env, token, stale, at + 1000));
+  assert.equal(r.kept, 'client');
+  const rows = decodeStats(r.stats);
+  assert.deepEqual([rows[0].rewardPoints, rows[0].rewardBasis], [30, 'replay']);
+  // 第二局我方负、闲家 30 分 → 庄家 170 成庄 → 我是闲家：−(10 + 80)
+  assert.deepEqual([rows[1].rewardPoints, rows[1].rewardBasis, rows[1].rewardTotal], [-90, 'start-bid', -60]);
+  assert.deepEqual(decodeStats(JSON.parse(await env.KV.get('save:' + user.uid)).data['tractor:stats']), rows);
 });

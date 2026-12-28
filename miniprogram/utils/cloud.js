@@ -150,9 +150,28 @@ function schedulePush() {
   pushTimer = setTimeout(push, 2500);
 }
 
+var scanRounds = 0;
+
+/** 云端还在分批翻牌谱给老局找叫分：稍后再同步一次把它推完。有轮数上限，后端异常时不会死循环。 */
+function continueScan(pending) {
+  scanRounds = pending ? scanRounds + 1 : 0;
+  if (pending && scanRounds <= 150) setTimeout(function () { if (token) flush(); }, 300);
+}
+
+/**
+ * 云端把战绩换到现行积分规则（或用牌谱补了叫分）后回传的 tractor:stats。
+ * 只在这期间本地没动过时采纳——请求在途时可能又记了一局，那局的记录不能被盖掉。
+ */
+function adoptStats(r, sent) {
+  if (!r || typeof r.stats !== 'string' || r.stats === sent || lsGet('tractor:stats') !== sent) return;
+  lsSet('tractor:stats', r.stats);
+  emit('sync');
+}
+
 function push() {
   if (!token) return Promise.resolve();
   var body = { save: { updatedAt: localAt() || Date.now(), data: collectData() }, lb: summarize() };
+  var sentStats = body.save.data['tractor:stats'];
   var payload = JSON.stringify(body);
   if (pushing) { if (payload !== pushingPayload) pushPending = true; return pushPromise; }
   if (pushTimer) { clearTimeout(pushTimer); pushTimer = null; }
@@ -161,6 +180,8 @@ function push() {
   pushPromise = request('PUT', 'sync', body, true).then(function (r) {
     mergeMaxBids(r && r.maxBids);
     if (r && r.kept === 'server') return pull().then(function () { return r; });
+    adoptStats(r, sentStats);
+    continueScan(r && r.scanPending);
     return r;
   }).catch(function (e) {
     if (e && e.status === 401) reLogin();
@@ -191,7 +212,10 @@ function confirmedLeaderboard(list, row) {
 
 function pull() {
   return request('GET', 'sync', undefined, true)
-    .then(function (r) { mergeRemote(r.save); })
+    .then(function (r) {
+      mergeRemote(r.save);
+      continueScan(r && r.scanPending);
+    })
     .catch(function (e) { if (e && e.status === 401) reLogin(); });
 }
 
@@ -267,7 +291,7 @@ module.exports = {
   _test: {
     setBase: function (b) { CLOUD_BASE = b; },
     reset: function () {
-      inited = false; user = null; token = null;
+      inited = false; user = null; token = null; scanRounds = 0;
       pushing = false; pushPending = false; pushPromise = null; pushingPayload = null;
       if (pushTimer) { clearTimeout(pushTimer); pushTimer = null; }
     }

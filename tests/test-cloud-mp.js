@@ -52,7 +52,9 @@ function freshBackend() {
     KV: {
       get: async (k) => (kvMap.has(k) ? kvMap.get(k) : null),
       put: async (k, v) => { kvMap.set(k, String(v)); },
-      delete: async (k) => { kvMap.delete(k); }
+      delete: async (k) => { kvMap.delete(k); },
+      // 一页列完（云牌谱给积分换算找叫分用，见 test-cloud-api.js 的分批用例）
+      list: async ({ prefix }) => ({ keys: [...kvMap.keys()].filter(k => k.startsWith(prefix)).map(name => ({ name })), list_complete: true })
     },
     AUTH_SECRET: 'test-secret'
   };
@@ -153,6 +155,28 @@ test('离线全静默：wx.request 失败不抛错、状态保持 off', async ()
   await Cloud.flush(); // 不应抛
   await sleep(30);
   assert.strictEqual(Cloud.state(), 'off');
+});
+
+test('老规则战绩上云：云端从牌谱找回叫分换算后回传，小程序采纳到本地', async () => {
+  const backend = freshBackend();
+  const fakeWx = makeFakeWx(backend);
+  global.wx = fakeWx;
+  Cloud._test.reset();
+  Cloud._test.setBase('http://localhost');
+  storage.set(keys.STORAGE_KEYS.STATS, [{ settleId: '5:2', roundNo: 2, myTeamWon: true, rewardPoints: 1, rewardMultiplier: 1,
+    rewardTotal: 1, passedA: false, attackPoints: 90, tricksCount: 16 }]);
+  Cloud.init();
+  await until(() => Cloud.state() === 'guest');
+  const uid = Cloud.uid();
+  await backend.KV.put('replay:' + uid + ':g1', JSON.stringify({ version: 1, id: 'g1', initial: { config: {}, roundNo: 2, players: [], seed: 5 },
+    actions: [], phase: 'SCORING', settlement: { mode: 'san_da_yi', dealerIdx: 0, contractScore: 90, dealerPoints: 110, attackerPoints: 90 } }));
+  await Cloud.flush();
+  await sleep(30);
+  const local = storage.get(keys.STORAGE_KEYS.STATS);
+  assert.deepEqual([local[0].rewardPoints, local[0].rewardBasis, local[0].rewardTotal], [30, 'replay', 30], '坐庄叫 90 拿 110 → +30');
+  assert.strictEqual(typeof fakeWx.getStorageSync('tractor:stats'), 'string', '小程序端仍是一层字符串');
+  assert.deepEqual(JSON.parse(JSON.parse(await backend.KV.get('save:' + uid)).data['tractor:stats']), local);
+  Cloud._test.reset();
 });
 
 test.after(() => { delete global.wx; });

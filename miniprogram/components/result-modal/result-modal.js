@@ -32,10 +32,10 @@ Component({
   },
 
   observers: {
-    'mode,dealerIdx,winnerTeam,dealerPoints,attackerPoints': function (mode, dealerIdx, winnerTeam, dealerPoints, attackerPoints) {
-      const reward = rewardForSettlement({ mode, dealerIdx, winnerTeam, dealerPoints, attackerPoints });
+    'mode,dealerIdx,winnerTeam,dealerPoints,attackerPoints,contractScore': function (mode, dealerIdx, winnerTeam, dealerPoints, attackerPoints, contractScore) {
+      const reward = rewardForSettlement({ mode, dealerIdx, winnerTeam, dealerPoints, attackerPoints, contractScore });
       this.setData({ rewardText: (reward.points > 0 ? '+' : '') + reward.points,
-        rewardDouble: reward.multiplier === 2 });
+        rewardFull: reward.fullScore, rewardZero: reward.zeroScore });
     }
   },
 

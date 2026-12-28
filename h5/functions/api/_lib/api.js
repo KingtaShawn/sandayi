@@ -9,8 +9,8 @@
  *   POST /api/auth/login      用户名+密码登录（捎带云端档案，省一次往返）
  *   POST /api/auth/bind       游客升级为正式账号（uid 不变，战绩不丢）
  *   POST /api/auth/wx         预留：小程序 code 换 openid 登录（需 AppSecret，未配置返回 501）
- *   GET  /api/sync            拉云端档案
- *   PUT  /api/sync            推云端档案（last-write-wins）+ 顺带合并排行榜
+ *   GET  /api/sync            拉云端档案（老战绩顺手换到现行积分规则，见 rewards.js）
+ *   PUT  /api/sync            推云端档案（last-write-wins）+ 顺带合并排行榜；换算过的战绩回传客户端
  *   GET  /api/leaderboard     排行榜 top100
  */
 
@@ -20,6 +20,7 @@ import { jsonResp, errResp, readJson, getBearer, corsPreflight } from './http.js
 import { signToken, verifyToken, newUid, randDigits4 } from './token.js';
 import { kvOf } from './runtime.js';
 import { handleReplays } from './replays.js';
+import { migrateSave } from './rewards.js';
 import Users from './users.js';
 
 /** 云端档案体积上限（KV 单值限 1MB，这里给同步留个远小于它的护栏）。 */
@@ -27,6 +28,8 @@ const SAVE_MAX_BYTES = 200 * 1024;
 /** 排行榜保留行数。 */
 const LB_SIZE = 100;
 const MAX_BIDS_KEY = 'tractor:maxBids';
+/** 战绩记录键：后端只对这一个键破例解析，为了把老记录换到现行积分规则（rewards.js）。 */
+const STATS_KEY = 'tractor:stats';
 
 function countOf(value) {
   const n = Number(value);
@@ -141,13 +144,33 @@ export async function handleWx(request, env) {
 
 /* ---------- sync / leaderboard ---------- */
 
+/** 读云端档案（没有或解析失败都当不存在）。 */
+async function readSave(kv, uid) {
+  try { return JSON.parse((await kv.get('save:' + uid)) || 'null'); } catch (e) { return null; }
+}
+
+/**
+ * 战绩换到现行积分规则（见 rewards.js）。换算出错不影响同步本身：档案照常收发，下次再试。
+ * @returns {Promise<{save: object, stats: ?string, pending: boolean, changed: boolean}>} 出错时原样返回
+ */
+async function migrateRewards(kv, uid, save, server) {
+  const raw = save && save.data && save.data[STATS_KEY];
+  try { return await migrateSave(kv, uid, save, server); } catch (e) {
+    return { save, stats: raw === undefined ? null : raw, pending: false, changed: false };
+  }
+}
+
 /** GET /api/sync（Bearer） */
 export async function handleSyncGet(request, env) {
   const uid = await verifyToken(env, getBearer(request));
   if (!uid) return errResp(401, '登录态失效');
-  const raw = await kvOf(env).get('save:' + uid);
-  if (!raw) return jsonResp({ save: null });
-  try { return jsonResp({ save: JSON.parse(raw) }); } catch (e) { return jsonResp({ save: null }); }
+  const kv = kvOf(env);
+  const save = await readSave(kv, uid);
+  if (!save) return jsonResp({ save: null });
+  // 老记录换到现行积分规则，顺带往后翻一批牌谱找叫分；换过就写回，下次不必重算
+  const migrated = await migrateRewards(kv, uid, save, null);
+  if (migrated.changed) await kv.put('save:' + uid, JSON.stringify(migrated.save));
+  return jsonResp({ save: migrated.save, scanPending: migrated.pending });
 }
 
 /** PUT /api/sync {save:{updatedAt,data}, lb?}（Bearer） */
@@ -166,8 +189,7 @@ export async function handleSyncPut(request, env) {
   if (bytes > SAVE_MAX_BYTES) return errResp(413, '档案太大(' + bytes + 'B)');
   const kv = kvOf(env);
   const key = 'save:' + uid;
-  let prev = null;
-  try { prev = JSON.parse((await kv.get(key)) || 'null'); } catch (e) { prev = null; }
+  const prev = await readSave(kv, uid);
   const list = await readLeaderboard(kv);
   const ranked = list.find((r) => r && r.uid === uid);
   // 满分次数是累计成绩：与普通设置的LWW分开合并，迟到上传不能倒扣。
@@ -179,8 +201,10 @@ export async function handleSyncPut(request, env) {
   } else {
     kept = 'server'; // 服务端更新，客户端该来拉取
   }
-  const accepted = kept === 'client' ? save : prev;
-  if (kept === 'client' || maxBids > countOf(prev && prev.data && prev.data[MAX_BIDS_KEY])) {
+  // 积分规则升级：老记录按现行规则换算，能从牌谱找回叫分的改成精确值；服务端副本里补过的接着用
+  const migrated = await migrateRewards(kv, uid, kept === 'client' ? save : prev, prev);
+  const accepted = migrated.save;
+  if (kept === 'client' || maxBids > countOf(prev && prev.data && prev.data[MAX_BIDS_KEY]) || migrated.changed) {
     const stored = maxBids > 0 ? { ...accepted, data: { ...accepted.data, [MAX_BIDS_KEY]: String(maxBids) } } : accepted;
     const raw = JSON.stringify(stored);
     if (raw !== JSON.stringify(prev)) await kv.put(key, raw);
@@ -190,7 +214,11 @@ export async function handleSyncPut(request, env) {
   if (user) await updateLeaderboard(kv, uid, user.nick, { ...body.lb, maxBids }, list);
   // 返回本次已确认的榜单行，客户端可立即展示，不必等KV跨机房缓存传播。
   const leaderboardRow = list.slice(0, LB_SIZE).find((r) => r && r.uid === uid) || null;
-  return jsonResp({ ok: true, kept, maxBids, leaderboardRow });
+  const resp = { ok: true, kept, maxBids, leaderboardRow };
+  // 云端把战绩换算过时回传，客户端据此修正本地显示；牌谱没翻完时客户端会再来同步把它推完
+  if (kept === 'client' && migrated.stats !== save.data[STATS_KEY]) resp.stats = migrated.stats;
+  if (migrated.pending) resp.scanPending = true;
+  return jsonResp(resp);
 }
 
 /** GET /api/leaderboard */

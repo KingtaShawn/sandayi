@@ -1,40 +1,47 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { rewardForSettlement, summarize, appendRecord } = require('../miniprogram/services/stats');
+const { rewardForSettlement, rewardRecordFields, summarize, appendRecord } = require('../miniprogram/services/stats');
 const { GreedyStrategy } = require('../miniprogram/ai/strategy-greedy');
 
-for (const [dealerPoints, winnerTeam, dealerReward, attackerReward] of [
-  [200, 'dealer', 2, -2], [0, 'attackers', -2, 2],
-  [195, 'dealer', 1, -1], [5, 'attackers', -1, 1],
-  [90, 'dealer', 1, -1], [85, 'attackers', -1, 1]
-]) test(`奖惩积分：庄家${dealerPoints}分，庄家${dealerReward}、闲家${attackerReward}`, () => {
-  const s = { mode: 'san_da_yi', dealerIdx: 2, dealerPoints, attackerPoints: 200 - dealerPoints, winnerTeam };
+// [叫分, 庄家得分, 庄家积分, 闲家积分]：成庄 +10、垮庄 −10，再加（得分 − 叫分）；满分一律 +400、零分一律 −400；闲家与庄家相反
+for (const [contractScore, dealerPoints, dealerReward, attackerReward] of [
+  [90, 110, 30, -30], [90, 90, 10, -10], [90, 80, -20, 20], [100, 95, -15, 15], [90, 5, -95, 95],
+  [90, 200, 400, -400], [200, 200, 400, -400], [90, 0, -400, 400], [160, 0, -400, 400], [200, 195, -15, 15]
+]) test(`积分：叫${contractScore}拿${dealerPoints}分，庄家${dealerReward}、闲家${attackerReward}`, () => {
+  const s = { mode: 'san_da_yi', dealerIdx: 2, contractScore, dealerPoints, attackerPoints: 200 - dealerPoints };
   assert.equal(rewardForSettlement(s, 2).points, dealerReward);
   for (const seat of [0, 1, 3]) assert.equal(rewardForSettlement(s, seat).points, attackerReward);
-  assert.equal(rewardForSettlement(s, 2).multiplier, Math.abs(dealerReward));
+  assert.deepEqual([rewardForSettlement(s, 2).fullScore, rewardForSettlement(s, 2).zeroScore], [dealerPoints >= 200, dealerPoints === 0]);
 });
 
-test('新增奖惩不篡改牌面得分、不回填旧记录、不影响升级模式', () => {
-  const s = { mode: 'san_da_yi', dealerIdx: 0, dealerPoints: 200, attackerPoints: 0, winnerTeam: 'dealer' };
+test('积分与牌面得分分开：不算改结算对象，升级模式不计分', () => {
+  const s = { mode: 'san_da_yi', dealerIdx: 0, contractScore: 90, dealerPoints: 200, attackerPoints: 0 };
   const before = structuredClone(s); rewardForSettlement(s);
   assert.deepEqual(s, before);
+  assert.deepEqual(rewardForSettlement({ mode: 'shengji' }), { points: 0, fullScore: false, zeroScore: false, rule: 0 });
   assert.equal(summarize([{ myTeamWon: true, attackPoints: 0 }]).rewardPoints, 0);
-  assert.equal(rewardForSettlement({ mode: 'shengji' }).points, 0);
+});
+
+test('记战绩时连叫分、庄家得分、庄家座位一起存，规则再变能按原局重算', () => {
+  const fields = rewardRecordFields({ mode: 'san_da_yi', dealerIdx: 1, contractScore: 100, dealerPoints: 60, attackerPoints: 140 });
+  assert.deepEqual(fields, { rewardPoints: 50, rewardRule: 2, rewardBasis: 'exact',
+    contractScore: 100, dealerPoints: 60, dealerIdx: 1 });
+  assert.deepEqual(rewardRecordFields({ mode: 'shengji' }), { rewardPoints: 0 });
 });
 
 test('累计积分允许为负，超过200局裁剪历史后仍保留之前的余额', () => {
   let records = [];
   for (let roundNo = 1; roundNo <= 250; roundNo++) records = appendRecord(records, {
-    roundNo, rewardPoints: -2, rewardTotal: summarize(records).rewardPoints - 2
+    roundNo, rewardPoints: -20, rewardTotal: summarize(records).rewardPoints - 20
   });
   assert.equal(records.length, 200);
-  assert.equal(summarize(records).rewardPoints, -500);
+  assert.equal(summarize(records).rewardPoints, -5000);
   const cloudCopy = JSON.parse(JSON.stringify(records));
-  assert.equal(summarize(cloudCopy).rewardPoints, -500);
+  assert.equal(summarize(cloudCopy).rewardPoints, -5000);
 });
 
-test('残局推演在合同已定后仍区分满分/零分的双倍奖惩', () => {
+test('残局推演在合同已定后仍区分满分/零分的额外价值', () => {
   const ai = new GreedyStrategy();
   const value = (points, winObjective) => ai._r5TerminalOf({ dealerIdx: 0, bankDealerPts: points,
     bottomPts: 0, tricks: [], contractScore: 90, winObjective });

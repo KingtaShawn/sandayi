@@ -707,7 +707,7 @@
     if (view.settle.penaltyTotal > 0) addItem('罚分', view.settle.penaltyTotal);
     if (view.settle.mode === 'san_da_yi') {
       const reward = stats.rewardForSettlement(view.settle);
-      addItem(reward.multiplier === 2 ? '本局积分（双倍奖惩）' : '本局积分',
+      addItem(reward.fullScore ? '本局积分（满分）' : reward.zeroScore ? '本局积分（零分）' : '本局积分',
         (reward.points > 0 ? '+' : '') + reward.points, reward.points > 0);
       addItem('累计积分', stats.summarize(storage.get(STORAGE_KEYS.STATS) || []).rewardPoints);
     }
@@ -1369,24 +1369,22 @@
     if (st.roundNo === G.accountedRoundNo) return; // 两个出口都调：同一局只记一次
     G.accountedRoundNo = st.roundNo;
     const wasSDY = prev.mode === 'san_da_yi';
-    const records = storage.get(STORAGE_KEYS.STATS) || [];
+    // 老记录先统一到现行积分规则，累计余额才接得上（启动时 migrateStats 做过，这里兜底）
+    const records = stats.migrateRewardRecords(storage.get(STORAGE_KEYS.STATS) || []).records;
     const settleId = String(st.seed) + ':' + st.roundNo;
     if (records.some(r => r && r.settleId === settleId)) return;
     const sdyWon = wasSDY
       ? (prev.winnerTeam === 'dealer' ? prev.dealerIdx === 0 : prev.dealerIdx !== 0)
       : prev.winnerTeam === 0;
-    const reward = stats.rewardForSettlement(prev);
-    storage.set(STORAGE_KEYS.STATS, stats.appendRecord(records, {
+    storage.set(STORAGE_KEYS.STATS, stats.appendRecord(records, Object.assign({
       settleId,
       roundNo: st.roundNo,
       myTeamWon: sdyWon,
-      rewardPoints: reward.points,
-      rewardMultiplier: reward.multiplier,
-      rewardTotal: stats.summarize(records).rewardPoints + reward.points,
+      rewardTotal: stats.summarize(records).rewardPoints + stats.rewardForSettlement(prev).points,
       passedA: prev.passedA,
       attackPoints: prev.attackPoints,
       tricksCount: st.completedTricks.length
-    }));
+    }, stats.rewardRecordFields(prev))));
     // 满分坐庄（我坐庄且独揽全部 200 分，含对方罚分）：单独计数入排行榜，键与 cloud.js SYNC_KEYS 对齐随档案上云
     const perfectWin = wasSDY && prev.dealerIdx === 0 && Number(prev.dealerPoints) >= 200;
     if (perfectWin) {
@@ -1396,6 +1394,16 @@
     }
     if (window.Cloud) Cloud.notifyLocal(); // 战绩落本地后异步上云（防抖 2.5s）
     if (perfectWin && window.Cloud) Cloud.flush(); // 满分是稀罕事：不等防抖，立刻同步后台进榜
+  }
+
+  /**
+   * 战绩升级到现行积分规则（可重复执行）：老局没存叫分的先按兜底口径估，
+   * 云端 sync 会拿牌谱把找得到叫分的改成精确值再回传。@returns {boolean} 有没有改动
+   */
+  function migrateStats() {
+    const result = stats.migrateRewardRecords(storage.get(STORAGE_KEYS.STATS) || []);
+    if (result.changed) storage.set(STORAGE_KEYS.STATS, result.records);
+    return result.changed;
   }
 
   /**
@@ -1607,6 +1615,9 @@
       <li>庄家得分 ≥ 合同分 → 庄家胜；否则三家胜</li>
       <li>最后一墩赢家收底牌分 ×1（不翻倍）</li>
       <li>庄家胜则下局庄家先报，负则庄家下家先报；庄家仍由最高报分者担任</li>
+      <h3>积分</h3>
+      <li>庄家成庄 +10、垮庄 −10，再加（庄家得分 − 叫分）：叫 90 拿 110 → +30，拿 90 → +10，拿 80 → −20</li>
+      <li>庄家拿满 200 分一律 +400、拿 0 分一律 −400（与叫分无关）；闲家积分与庄家相反</li>
     ` : `
       <h3>升级（2v2）规则速查</h3>
       <p>两副牌，2v2 对战，从打 2 开始升级到过 A。</p>
@@ -1890,9 +1901,14 @@
   pokerUI = window.createPokerUI({ navigate: showView });
   popstarUI = window.createPopstarUI({ navigate: showView, storage });
   showView('lobby');
+  const statsMigrated = migrateStats(); // 老记录换到现行积分规则，要在首页战绩渲染之前
   renderHome();
   // 云端启动：恢复/无感建档 + 拉远端档案（远端更新落地后 onSync 刷新首页战绩）
-  if (window.Cloud) Cloud.init({ onSync: () => renderHome() });
+  if (window.Cloud) Cloud.init({ onSync: () => {
+    if (migrateStats()) Cloud.notifyLocal(); // 远端档案可能带回老规则的记录：再统一一次，有改动就推回去
+    renderHome();
+  } });
   backfillMaxBids(); // 老战绩里的满分坐庄一次性补上（放 init 后：notifyLocal 已有 token，补完自动上云进榜）
+  if (statsMigrated && window.Cloud) Cloud.notifyLocal(); // 换算过的战绩上云，云端副本跟着修正
   updateCloudLine(); // 云层启动后状态行再刷一次（init 前首页已渲染过，登录态恢复不该等下一次事件）
 })();

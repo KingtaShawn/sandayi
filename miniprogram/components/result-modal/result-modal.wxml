@@ -20,7 +20,7 @@
           <text class="result-modal__score-value result-modal__score-value--gold">{{contractScore}}</text>
         </view>
         <view class="result-modal__score-item">
-          <text class="result-modal__score-label">本局积分{{rewardDouble ? '（双倍奖惩）' : ''}}</text>
+          <text class="result-modal__score-label">本局积分{{rewardFull ? '（满分）' : (rewardZero ? '（零分）' : '')}}</text>
           <text class="result-modal__score-value">{{rewardText}}</text>
         </view>
         <view class="result-modal__score-item" wx:if="{{bottomGained > 0}}">

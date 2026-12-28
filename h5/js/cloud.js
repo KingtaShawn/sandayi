@@ -4,8 +4,8 @@
  * 设计：
  * - 无感：首次进入自动建游客账号（token 存 localStorage），全程不打断游戏；
  * - 静默：任何网络失败都不弹错、不阻塞——云端挂了=单机版，体验不降级；
- * - 保真：同步的是 localStorage 原始字符串（引擎存档的双重 stringify 原样搬运），
- *   云端永不解析内容，引擎存档结构升级不需要后端/同步层跟进；
+ * - 保真：同步的是 localStorage 原始字符串（引擎存档的双重 stringify 原样搬运），云端不解析内容；
+ *   唯一例外是战绩 tractor:stats——老记录要换到现行积分规则，云端换算后回传，见 adoptStats；
  * - 冲突：last-write-wins，本地时间戳记在 cloud:localAt（每次本地写档更新）。
  *
  * 暴露：Cloud.init / state / nick / notifyLocal / flush / bind / login / on
@@ -161,9 +161,29 @@
     pushTimer = setTimeout(push, 2500);
   }
 
+  var scanRounds = 0;
+  /**
+   * 云端还在分批翻牌谱给老局找叫分：稍后再同步一次把它推完。有轮数上限，后端异常时不会死循环。
+   */
+  function continueScan(pending) {
+    scanRounds = pending ? scanRounds + 1 : 0;
+    if (pending && scanRounds <= 150) setTimeout(function () { if (token) flush(); }, 300);
+  }
+
+  /**
+   * 云端把战绩换到现行积分规则（或用牌谱补了叫分）后回传的 tractor:stats。
+   * 只在这期间本地没动过时采纳——请求在途时可能又记了一局，那局的记录不能被盖掉。
+   */
+  function adoptStats(r, sent) {
+    if (!r || typeof r.stats !== 'string' || r.stats === sent || lsGet('tractor:stats') !== sent) return;
+    lsSet('tractor:stats', r.stats);
+    emit('sync');
+  }
+
   function push() {
     if (!token) return Promise.resolve();
     var body = { save: { updatedAt: localAt() || Date.now(), data: collectData() }, lb: summarize() };
+    var sentStats = body.save.data['tractor:stats'];
     var payload = JSON.stringify(body);
     if (pushing) { if (payload !== pushingPayload) pushPending = true; return pushPromise; }
     if (pushTimer) { clearTimeout(pushTimer); pushTimer = null; }
@@ -179,6 +199,8 @@
         // 双端同时改且服务端更新（罕见）：拉回来
         return pull().then(function () { return r; });
       }
+      adoptStats(r, sentStats);
+      continueScan(r && r.scanPending);
       return r;
     }).catch(function (e) {
       if (e && e.status === 401) reGuest(); // token 失效：重建游客，本地数据随后自动推
@@ -209,7 +231,10 @@
   }
 
   function pull() {
-    return api('sync', { auth: true }).then(function (r) { mergeRemote(r.save); }).catch(function (e) {
+    return api('sync', { auth: true }).then(function (r) {
+      mergeRemote(r.save);
+      continueScan(r && r.scanPending);
+    }).catch(function (e) {
       if (e && e.status === 401) reGuest();
     });
   }

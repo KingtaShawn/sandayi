@@ -44,6 +44,8 @@ function main() {
 
   fs.copyFileSync(path.join(ROOT, 'miniprogram/poker/engine.js'), path.join(H5, 'js/poker-engine.js'));
   fs.copyFileSync(path.join(ROOT, 'miniprogram/poker/motion.js'), path.join(H5, 'js/poker-motion.js'));
+  // 云端 sync 换算积分要用同一份规则：stats.js 原样拷进后端（tests/test-cloud-api.js 核对副本没过期）
+  fs.copyFileSync(path.join(ROOT, 'miniprogram/services/stats.js'), path.join(H5, 'functions/api/_lib/stats.js'));
 
   // 2. 全新 dist，避免删掉的文件残留
   fs.rmSync(DIST, { recursive: true, force: true });

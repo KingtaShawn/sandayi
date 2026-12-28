@@ -67,7 +67,8 @@ curl https://sandayi.pages.dev/api/leaderboard                # 验证
 ## 设计取舍（改这里前先读）
 
 - **无状态 token**（HMAC 签名）：KV 最终一致（~60s 传播），会话存 KV 会出现"注册完立刻登录失败"；验签零回读。
-- **档案同步搬原始字符串**：客户端把 localStorage 各键原样上传（含双重 stringify），服务端不解析内容——引擎存档 schema 永远不需要后端跟进。
+- **档案同步搬原始字符串**：客户端把 localStorage 各键原样上传（含双重 stringify），服务端不解析内容——引擎存档 schema 永远不需要后端跟进。唯一的例外是战绩 `tractor:stats`（见下一条）。
+- **战绩积分规则升级在同步时做**（`_lib/rewards.js`，2026-12-28）：老记录（±1/±2）没存叫分，要换到现行规则只能由服务端换算——规则和换算函数用 `miniprogram/services/stats.js` 的原样副本 `_lib/stats.js`（`build:h5` 重新拷贝，三端同一份）。只动记过积分且没叫分的记录；认不出的内容原样；换算出错不影响同步。老局有云端牌谱的按牌谱补成精确值：牌谱按账号分批翻（每次同步 30 份，给 Workers 免费档 50 个子请求的上限留余量），进度存在档案的 `scan` 字段里，没翻完时响应带 `scanPending`，客户端隔 300 ms 再同步一次把它推完。换算过的战绩随 `PUT` 回传（`stats`），客户端本地没变过才采纳；服务端副本里已补过的叫分按局号继承，旧页面重传不会把它冲掉。
 - **LWW + 时间戳防脏**：普通档案按最后写入者合并，拒绝未来时间戳。满分坐庄累计次数单独取设备、现存档案和榜单中的较大值，避免迟到同步倒扣；同步响应捎带本次已确认的榜单行，客户端可在KV缓存传播前显示自己的最新成绩。
 - **排行榜单机战绩天然可刷**：休闲榜不做反作弊，联机后才可信。
 - **PBKDF2 50k 迭代**：边缘 CPU 受限的折中；若注册接口偶发超时再下调。
@@ -78,6 +79,6 @@ curl https://sandayi.pages.dev/api/leaderboard                # 验证
 u:{uid}        用户档案 JSON（nick/created/login{salt,hash}/wxOpenid）
 login:{name}   用户名小写 → uid 索引（重名竞态窗口 ~60s，可接受）
 wx:{openid}    openid → uid（小程序）
-save:{uid}     云端档案 {updatedAt, data:{键:原始字符串}}
+save:{uid}     云端档案 {updatedAt, data:{键:原始字符串}, scan?:{cursor, done}}（scan = 翻牌谱给老战绩找叫分的进度）
 lb:global      排行榜快照 top100
 ```

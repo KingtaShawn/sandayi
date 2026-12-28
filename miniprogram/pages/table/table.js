@@ -29,7 +29,7 @@ const storage = require('../../storage/adapter');
 const { STORAGE_KEYS } = require('../../storage/keys');
 const { createRng } = require('../../utils/random');
 const fmt = require('../../utils/format');
-const { summarize, appendRecord, rewardForSettlement } = require('../../services/stats');
+const { summarize, appendRecord, rewardForSettlement, rewardRecordFields, migrateRewardRecords } = require('../../services/stats');
 const { cardKey, SUIT_SYMBOLS } = require('../../engine/card');
 const Cloud = require('../../utils/cloud');
 
@@ -1039,25 +1039,23 @@ Page({
     if (st.roundNo === this.accountedRoundNo) return; // 两个出口都调：同一局只记一次
     this.accountedRoundNo = st.roundNo;
     const wasSDY = prev.mode === 'san_da_yi';
-    const records = storage.get(STORAGE_KEYS.STATS) || [];
+    // 老记录先统一到现行积分规则，累计余额才接得上（启动时 migrateStats 做过，这里兜底；与 h5/app.js 同口径）
+    const records = migrateRewardRecords(storage.get(STORAGE_KEYS.STATS) || []).records;
     const settleId = String(st.seed) + ':' + st.roundNo;
     if (records.some(r => r && r.settleId === settleId)) return;
     // 记录战绩（三打一：真人阵营胜负，庄家身份以结算时 dealerIdx 为准；升级：队伍胜负）
     const sdyWon = wasSDY
       ? (prev.winnerTeam === 'dealer' ? prev.dealerIdx === 0 : prev.dealerIdx !== 0)
       : prev.winnerTeam === 0;
-    const reward = rewardForSettlement(prev);
-    storage.set(STORAGE_KEYS.STATS, appendRecord(records, {
+    storage.set(STORAGE_KEYS.STATS, appendRecord(records, Object.assign({
       settleId,
       roundNo: st.roundNo,
       myTeamWon: sdyWon,
-      rewardPoints: reward.points,
-      rewardMultiplier: reward.multiplier,
-      rewardTotal: summarize(records).rewardPoints + reward.points,
+      rewardTotal: summarize(records).rewardPoints + rewardForSettlement(prev).points,
       passedA: prev.passedA,
       attackPoints: prev.attackPoints,
       tricksCount: st.completedTricks.length
-    }));
+    }, rewardRecordFields(prev))));
     // 满分坐庄（我坐庄独揽全部 200 分，含对方罚分）：单独计数入排行榜，随档案上云（与 h5/app.js 同键同规则）
     const perfectWin = wasSDY && prev.dealerIdx === 0 && Number(prev.dealerPoints) >= 200;
     if (perfectWin) {

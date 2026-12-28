@@ -6,7 +6,7 @@
 
 const storage = require('../../storage/adapter');
 const { STORAGE_KEYS } = require('../../storage/keys');
-const { summarize } = require('../../services/stats');
+const { summarize, migrateRewardRecords } = require('../../services/stats');
 const ruleConfig = require('../../rule-config');
 const Cloud = require('../../utils/cloud');
 
@@ -41,6 +41,7 @@ Page({
   },
 
   onShow() {
+    if (this.migrateStats()) Cloud.notifyLocal(); // 换算过的战绩上云，云端副本跟着修正
     const records = storage.get(STORAGE_KEYS.STATS) || [];
     const stats = summarize(records);
     // 读取上局结束时的级数进度（结算存档）
@@ -57,6 +58,16 @@ Page({
         : ''
     });
     this.updateCloudLine();
+  },
+
+  /**
+   * 战绩升级到现行积分规则（可重复执行，与 h5/app.js 同口径）：老局没存叫分的先按兜底口径估，
+   * 云端 sync 会拿牌谱把找得到叫分的改成精确值再回传。@returns {boolean} 有没有改动
+   */
+  migrateStats() {
+    const result = migrateRewardRecords(storage.get(STORAGE_KEYS.STATS) || []);
+    if (result.changed) storage.set(STORAGE_KEYS.STATS, result.records);
+    return result.changed;
   },
 
   updateCloudLine() {
