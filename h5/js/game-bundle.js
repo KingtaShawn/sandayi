@@ -5294,6 +5294,18 @@ const S24_SLACK = envNumber('AI_S24_SLACK', 2);
 const S24_MARGIN = envNumber('AI_S24_MARGIN', 1);
 const S24_MARGIN_MIN = envNumber('AI_S24_MARGIN_MIN', 0.5);
 const S24_MARGIN_REST = envNumber('AI_S24_MARGIN_REST', 2); // 这一墩打完手里至多剩几张才做第二段
+// S25（2026-12-24 用户指出：华哥当天 12:12 那局「AI 闲家又出错导致庄家赢更多」）：末家跟牌、几张牌都能赢下这一墩时，出最小的那张。
+// 那一局第 12 墩庄家领 ♣2、0 分墩，鹅燕军（末家）大王和 ♦2 都能赢，两种出法打分相同（末家这一支只有固定收益，没有「省大牌」项），
+// 同分按候选顺序出了排在前面的大王。完全信息搜索（双方都不出错）：出 ♦2 庄家终局 45，出大王 85。
+// 末墩储备罚（_lastTrickReserve）只在剩墩 ≤5 时生效，管不到这里。
+// 规则（_cheapestWinner，收尾处的一条规则，不动打分）：本家是末家、最终选的这手能赢下这一墩、另有牌面分相同、也能赢、牌力更小的
+// 合法跟法时，换成牌力最小的那一手。只在「同样能赢、同样带分」的出法之间挑，不改变「赢不赢这一墩」「出不出分牌」。
+// 更小的那张要拆对（或拆拖拉机）时按 _attackerPairCost 算成本，拆对的仍照旧。残局精确搜索定下的出牌不插手。
+// （直接往末家那一支的打分里加「− 牌力/100」不行：幅度 9.5 分，会把「将吃 0 分墩拿牌权」压到垫牌之下，那一局第 13 墩北家
+// 就因此不再超将吃。）
+// AI_S25=0 关；AI_S25_PAIR=0 时连拆对也不管，一律出最小的能赢牌。
+const FEAT_S25 = envFlag('AI_S25') !== '0';
+const S25_PAIR = envFlag('AI_S25_PAIR') !== '0';
 
 /** S22：手里的对子整组、余下的散单各一组，同一张牌只算一次（handUnits 把对子和拆开的单张都列出，会重复计） */
 function leadUnits(hand) {
@@ -5778,6 +5790,7 @@ class GreedyStrategy {
       pick = this._finalizeAttackerPlay(state, playerIdx, ctx, candidates, pick);
       if (this.s22HandoffLead && pick !== this.s22HandoffLead) this.s22HandoffLead = null; // 破满分的收尾改掉了这手
       if (!isLead && !exactSolved) pick = this._keepSureTop(state, playerIdx, ctx, candidates, pick); // S23：输墩不垫现成的必赢牌
+      if (!isLead && !exactSolved) pick = this._cheapestWinner(state, playerIdx, ctx, candidates, pick); // S25：末家几张牌都能赢时出最小的
     }
     // 铁律：二次校验；失败回退首个候选
     const check = validatePlay(view, playerIdx, pick);
@@ -6998,6 +7011,29 @@ class GreedyStrategy {
       ids.add(c.id);
     });
     return ids;
+  }
+
+  /**
+   * S25 末家几张牌都能赢下这一墩时出最小的那张：本家是末家、pick 能赢这一墩、另有牌面分相同、也能赢、牌力更小
+   * （要拆对的按 _attackerPairCost 折成牌力比较）的合法跟法时，换成牌力最小的那一手。
+   * 只在「同样能赢、同样带分」的出法之间挑，不改变「赢不赢这一墩」「出不出分牌」。返回改出的牌；不改变时返回原选择。
+   */
+  _cheapestWinner(state, playerIdx, ctx, candidates, pick) {
+    if (!FEAT_S25) return pick;
+    const ti = state.trumpInfo, cfg = state.config, trick = state.currentTrick;
+    if (!trick || trick.plays.length !== 3) return pick;
+    if (!this._wouldWin(state, trick, playerIdx, pick, parseCombo(pick, ti, cfg))) return pick;
+    const hand = state.players[playerIdx].hand;
+    const power = (cards_) => this._maxStrength(cards_, ti) + (S25_PAIR ? this._attackerPairCost(cards_, hand, ti, ctx) * 100 : 0);
+    const pickPts = pointsOf(pick, cfg);
+    let best = null, bestPower = power(pick);
+    for (const cs of candidates) {
+      if (pointsOf(cs, cfg) !== pickPts) continue;
+      const p = power(cs);
+      if (p >= bestPower || !this._wouldWin(state, trick, playerIdx, cs, parseCombo(cs, ti, cfg))) continue;
+      best = cs; bestPower = p;
+    }
+    return best || pick;
   }
 
   /**
