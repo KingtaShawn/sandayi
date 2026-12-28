@@ -15,7 +15,7 @@
 'use strict';
 
 const { cardKey, rankValue, pointValue } = require('./card');
-const { trumpStrength, trumpStep, isOffRankCard } = require('./trump');
+const { trumpStrength, trumpStep, isOffRankCard, inTrumpIds } = require('./trump');
 const { RuleError } = require('./errors');
 
 /**
@@ -26,7 +26,7 @@ const { RuleError } = require('./errors');
  */
 function domainOf(card, trumpInfo) {
   if (card.isJoker) return 'TRUMP';
-  if (trumpInfo && trumpInfo.trumpIds.has(cardKey(card))) return 'TRUMP';
+  if (trumpInfo && inTrumpIds(card, trumpInfo)) return 'TRUMP';
   return card.suit;
 }
 

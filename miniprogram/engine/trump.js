@@ -85,6 +85,19 @@ function buildTrumpInfo(trumpSuit, levelRank, cfg) {
 }
 
 /**
+ * 牌在不在主牌集合里（trumpIds：大小王 + 全部级牌 + 主花色整门；王另判）。
+ * 直接比花色和点数，不为每张牌拼 cardKey 字符串——这是引擎里调用最多的判断之一。
+ * 点数不是字符串时（个别夹具给数字）退回原来的字符串查法，结果不变。
+ * @param {{suit:string,rank:string}} card
+ * @param {object} trumpInfo
+ * @returns {boolean}
+ */
+function inTrumpIds(card, trumpInfo) {
+  if (card.suit === trumpInfo.trumpSuit || card.rank === trumpInfo.levelRank) return true;
+  return typeof card.rank !== 'string' && trumpInfo.trumpIds.has(cardKey(card));
+}
+
+/**
  * 主牌强度值（非主牌返回 -1）。
  * @param {{suit:string,rank:string,isJoker:boolean}} card
  * @param {object} trumpInfo
@@ -95,7 +108,7 @@ function trumpStrength(card, trumpInfo) {
   if (card.isJoker) {
     return card.rank === 'BJ' ? TRUMP_STRENGTH.BJ : TRUMP_STRENGTH.RJ;
   }
-  if (!trumpInfo.trumpIds.has(cardKey(card))) return -1;
+  if (!inTrumpIds(card, trumpInfo)) return -1;
   if (trumpInfo.isNoTrump) return TRUMP_STRENGTH.OFF_SUIT_RANK;
   if (card.suit === trumpInfo.trumpSuit) {
     if (card.rank === trumpInfo.levelRank) return TRUMP_STRENGTH.TRUMP_SUIT_RANK;
@@ -115,7 +128,7 @@ function trumpStep(card, trumpInfo) {
   if (!trumpInfo) return -1;
   if (card.isJoker) return card.rank === 'BJ' ? 0 : 1;
   if (card.isJoker) return -1;
-  if (!trumpInfo.trumpIds.has(cardKey(card))) return -1;
+  if (!inTrumpIds(card, trumpInfo)) return -1;
   if (!trumpInfo.isNoTrump && card.suit === trumpInfo.trumpSuit) {
     if (card.rank === trumpInfo.levelRank) return 2;
     return 4 + (14 - rankValue(card.rank));
@@ -133,4 +146,4 @@ function isOffRankCard(card, trumpInfo) {
   return trumpStep(card, trumpInfo) === trumpInfo.offRankStep && !card.isJoker;
 }
 
-module.exports = { buildTrumpInfo, trumpStrength, trumpStep, isOffRankCard, TRUMP_STRENGTH };
+module.exports = { buildTrumpInfo, trumpStrength, trumpStep, isOffRankCard, inTrumpIds, TRUMP_STRENGTH };
