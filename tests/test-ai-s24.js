@@ -126,8 +126,12 @@ test('S24 第二段只在「这一墩打完手里至多剩 2 张」时做：轩�
   const record = FRAMES[6], st = replay(record), seat = record.turn;
   assert.equal(st.players[seat].name, '鹅燕军');
   assert.equal(st.players[seat].hand.length, 4);
-  assert.equal(text(new SharedAttackStrategy().decidePlay(st, seat)), 'HQ', '缺省：照旧领 ♥Q');
-  assert.equal(text(new (loadShared({ AI_S24_MARGIN_REST: '3' }))('normal').decidePlay(structuredClone(st), seat)), 'H3H3', '门槛放到剩 3 张：第二段换成 ♥3 ♥3（不限定时 1550 个出牌点里多花 0.3~1.3 秒的有 25 个）');
+  // 量 S24 自己的门槛：以录像的 ♥Q 为原计划直接调复核。这一局三家没有主牌、庄家 4 张全是主且没有主对，缺省的领出已被
+  // S26 的领出规则改成 ♥3 ♥3（♥Q 会被将吃、♥3 ♥3 庄家吃不下——和第二段放到剩 3 张时搜出来的一样；tests/test-ai-s26.js）
+  const plan = st.players[seat].hand.filter((c) => c.suit + c.rank === 'HQ');
+  assert.equal(new SharedAttackStrategy()._solveEndgame(structuredClone(st), seat, new SharedAttackStrategy()._buildCtx(st, seat), plan), null, '打完还剩 3 张：第二段不做，复核不换');
+  assert.equal(text(new (loadShared({ AI_S24_MARGIN_REST: '3' }))('normal')._solveEndgame(structuredClone(st), seat, new SharedAttackStrategy()._buildCtx(st, seat), plan)), 'H3H3', '门槛放到剩 3 张：第二段换成 ♥3 ♥3（不限定时 1550 个出牌点里多花 0.3~1.3 秒的有 25 个）');
+  assert.equal(text(new SharedAttackStrategy().decidePlay(structuredClone(st), seat)), 'H3H3', '缺省的领出：S26 领 ♥3 ♥3');
 });
 
 test('S24 第二段规则本体（桩掉搜索）：原计划每份假设都输时，换成年一份假设里都严格更好的一手；有一份不比原计划好、或均值好得不够，都不换', () => {
@@ -198,10 +202,19 @@ test('S24 第二段规则本体（桩掉搜索）：原计划每份假设都输�
 test('S24 不插手的四个录像局面：原计划不是每份假设都输 / 合同已定 / 原计划全输但没有一手能全赢 / 打完还剩 3 张（第二段不做）', () => {
   assert.equal(SAME.length, 4);
   for (const record of SAME) {
-    const st = replay(record), seat = record.turn;
+    const st = replay(record), seat = record.turn, before = structuredClone(st);
     assert.deepEqual(sorted(record.expect.on), sorted(record.expect.off), `${label(record)}：开关前后出牌相同`);
-    assert.deepEqual(ids(new SharedAttackStrategy().decidePlay(st, seat)), sorted(record.expect.on), `${label(record)}：开`);
-    assert.deepEqual(ids(new (loadShared(OFF))('normal').decidePlay(structuredClone(st), seat)), sorted(record.expect.off), `${label(record)}：关`);
+    const on = new SharedAttackStrategy();
+    if (record.source.startsWith('轩的小世界-mwxjpg1z')) {
+      // 三家无主、庄家 4 张全是主且没有主对：缺省的领出被 S26 改成 ♥3 ♥3，S24 以 ♥Q 为原计划复核时不换
+      const plan = record.expect.on.map((id) => st.players[seat].hand.find((c) => c.id === id));
+      assert.equal(on._solveEndgame(structuredClone(st), seat, on._buildCtx(st, seat), plan), null, `${label(record)}：复核不换`);
+      assert.equal(text(on.decidePlay(st, seat)), 'H3H3', `${label(record)}：S26 领 ♥3 ♥3`);
+    } else {
+      assert.deepEqual(ids(on.decidePlay(st, seat)), sorted(record.expect.on), `${label(record)}：开`);
+      assert.deepEqual(ids(new (loadShared(OFF))('normal').decidePlay(structuredClone(st), seat)), sorted(record.expect.off), `${label(record)}：关`);
+    }
+    assert.deepEqual(st, before);
   }
   // 第 2 个不改的局面：庄家已经成庄（105 ≥ 90），合同已定，没有「必输」可救
   const made = SAME.find((r) => r.source.startsWith('轩的小世界-mx4ohpvk'));

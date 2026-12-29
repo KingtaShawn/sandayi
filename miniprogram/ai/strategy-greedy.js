@@ -377,6 +377,37 @@ const S24_MARGIN_REST = envNumber('AI_S24_MARGIN_REST', 2); // 这一墩打完�
 // AI_S25=0 关；AI_S25_PAIR=0 时连拆对也不管，一律出最小的能赢牌。
 const FEAT_S25 = envFlag('AI_S25') !== '0';
 const S25_PAIR = envFlag('AI_S25_PAIR') !== '0';
+// S26（2026-12-28 用户指出：周日真人当庄被满分，「显然是三家没有配合好导致的」，「尤其是华哥的那局，必须优化」；
+// 满分一局 ±400 分）：三家主牌打光、庄家手里还有主（trumpWatch，原有的满分防守触发器）时，闲家再也将不回来，
+// 牌权和手里还能赢墩的牌就是全部本钱，原有的满分防守只管跟牌抢分和垫牌不垫大牌，领出这一环是空的。
+//   华哥 09:45 局（♠ 主，合同 90）：第 5 墩后庄家 50 分、手里 7 张主 + 9 张红桃，三家还有 120 分、主牌只剩西家一张大王。
+//   第 6 墩庄家领最后一张主，西家被逼用大王吃下、拿到牌权。第 7 墩领出 ♣Q、♦Q、♥A 贪心分并列 7.00（「自己手里这门的最大
+//   单张」+7，只跟自己手牌比），同分按候选顺序出了 ♣Q，庄家用最小的 ♠6 将吃，之后连领红桃把三家抽干，200 分。
+//   那一手 15 种领出逐一试掉（之后照现在的代码打到收局）：领 ♣/♦ 的 10 种 195～200，领 ♥ 的 5 种 75～80。
+//   轩的小世界 19:25 局（♣ 主，合同 90）：第 4 墩后三家没主，东家第 5、6 墩把 ♠4、♠6、♠8♠8 当废牌垫掉，只剩 ♠K♠9，
+//   第 9 墩庄家 ♠A♠A 抽对两张被迫全出，此后三家没有一张大过庄家剩下的 ♠Q 7 5 5 4，再拿不到牌权。护住 ♠K 则 105 分。
+// 规则三条（开关 AI_S26_LEAD / AI_S26_FOLLOW / AI_S26_DISCARD）：
+//   ① 领出（_scoreLead 末尾）：按「庄家夺不走这一墩」的概率（_leadKeepProb）加 S26_W 分。庄家要夺墩只有两条路——缺门将吃、
+//      同门有更大的同型单元，都按公开持牌范围和未见牌估计；甩牌候选已在公开视图上过 validateThrow，同门没人压得住。
+//      概率 S26_HI（缺省 0.75）以上算稳赢、加满分，S26_LO（缺省 0.5）以下不加，中间线性：稳赢的几种领出之间仍按原来的分排
+//      （带分的稳对子、稳甩不被单张 A 反超）；概率不到一半的（♣Q）让位给稳赢的（♥A）和七八成的（下一墩 ♥K）。
+//   ② 跟牌（_keepTopNoTrump，收尾处的一条规则，接在 S23 后面）：S23 的条件在这个局面下放宽——庄家领副牌单张或对子、这一墩归庄家、
+//      本家任何一手都赢不了时，这一门「这一墩打完就是最大」的牌不垫（_sureTopCards 的口径），不看庄家还剩几张。多送的分不超过
+//      S26_MAX_PTS。（那一局第 9 墩西家跟 ♥8♥8 出了 ♥5♥A：为少送 5 分扔掉 ♥A，下一墩庄家领 ♥K 时西家只剩 ♥K，白送 20 分。）
+//   ③ 垫牌（_discardKeep）：手里某门最大的牌上面还有 h 张没出过的更大牌时，它要等那 h 张出完才轮到最大，手里得留够 h 张小牌
+//      陪它过掉庄家的领出；本来够、这一手垫完不够的，罚 S26_COVER。
+// AI_S26=0 关；AI_S26_LEAD / AI_S26_FOLLOW / AI_S26_DISCARD = 0 分别关三条；AI_S26_W、AI_S26_LO、AI_S26_HI、AI_S26_MAX_PTS、
+// AI_S26_COVER 调权重，AI_S26_COVER_MAX 是还差几张到顶才管（缺省 4）。
+const FEAT_S26 = envFlag('AI_S26') !== '0';
+const S26_LEAD = envFlag('AI_S26_LEAD') !== '0';
+const S26_FOLLOW = envFlag('AI_S26_FOLLOW') !== '0';
+const S26_DISCARD = envFlag('AI_S26_DISCARD') !== '0';
+const S26_W = envNumber('AI_S26_W', 32);
+const S26_LO = envNumber('AI_S26_LO', 0.5);
+const S26_HI = envNumber('AI_S26_HI', 0.75);
+const S26_MAX_PTS = envNumber('AI_S26_MAX_PTS', 10);
+const S26_COVER = envNumber('AI_S26_COVER', 12);
+const S26_COVER_MAX = envNumber('AI_S26_COVER_MAX', 4);
 
 /** S22：手里的对子整组、余下的散单各一组，同一张牌只算一次（handUnits 把对子和拆开的单张都列出，会重复计） */
 function leadUnits(hand) {
@@ -862,6 +893,7 @@ class GreedyStrategy {
       if (this.s22HandoffLead && pick !== this.s22HandoffLead) this.s22HandoffLead = null; // 破满分的收尾改掉了这手
       if (!isLead && !exactSolved) pick = this._keepSureTop(state, playerIdx, ctx, candidates, pick); // S23：输墩不垫现成的必赢牌
       if (!isLead && !exactSolved) pick = this._cheapestWinner(state, playerIdx, ctx, candidates, pick); // S25：末家几张牌都能赢时出最小的
+      if (!isLead && !exactSolved) pick = this._keepTopNoTrump(state, playerIdx, ctx, candidates, pick); // S26：三家主牌打光时输墩不垫必赢的顶张
     }
     // 铁律：二次校验；失败回退首个候选
     const check = validatePlay(view, playerIdx, pick);
@@ -1441,11 +1473,60 @@ class GreedyStrategy {
       }
       if (freeDiscard) score -= 8 + Math.min(8, (combo.n - 1) * 4);
     }
+    // S26 领出：三家主牌打光、庄家手里还有主（trumpWatch）时，牌权让出去就再也将不回来——
+    // 按「庄家夺不走这一墩」的概率加分：稳赢的先兑现，不把牌权领进庄家的将吃口。
+    // 概率过 S26_HI 的都算稳赢、加满分，它们之间仍按原来的分排（带分的稳对子、稳甩不被单张 A 反超）；S26_LO 以下不加。
+    if (FEAT_S26 && S26_LEAD && ctx && !ctx.sdy.isDealer && ctx.sdy.trumpWatch && ctx.knowledge
+        && ctx.knowledge.consistent && !combo.isTrump && combo.type !== 'eight') {
+      score += S26_W * this._leadSure(this._leadKeepProb(state, playerIdx, combo, ctx));
+    }
     // S21 加分形态：没出过的副门优先领单张（攻方；庄家领出走 _scoreLeadSdy）
     if (FEAT_S21 && S21_MODE === 'bonus' && ctx && !ctx.sdy.isDealer && !isLastTrick) {
       score += this._freshSuitProbe(state, playerIdx, cards_, combo, ctx);
     }
     return score;
+  }
+
+  /**
+   * S26：闲家这手领出庄家夺不走的概率。只用公开持牌范围和未见牌，不读庄家手牌和底牌。
+   * 庄家夺墩只有两条路：缺门将吃（没有对应的主牌结构就吃不了）、同门有更大的同型单元；
+   * 概率按「庄家手里 n 张是从未见牌里按比例抽的」估。甩牌候选已在公开视图上过 validateThrow，同门没人压得住。
+   * @returns {number} 0~1
+   */
+  _leadKeepProb(state, playerIdx, combo, ctx) {
+    const k = ctx.knowledge;
+    const dealer = k.seats[ctx.sdy.dealerIdx].domains;
+    const range = dealer.get(combo.suit);
+    const pool = ctx.di.total, n = k.seats[ctx.sdy.dealerIdx].handCount; // 庄家剩几张是公开信息
+    if (!(pool > 0) || !(n > 0) || n > pool) return 0;
+    // 庄家这 n 张里，指定的 bad 张一张都没有的概率
+    const noneOf = (bad) => {
+      if (bad <= 0) return 1;
+      if (pool - n < bad) return 0;
+      let p = 1;
+      for (let i = 0; i < bad; i++) p *= (pool - n - i) / (pool - i);
+      return p;
+    };
+    let pVoid;
+    if (range.count.min > 0) pVoid = 0;
+    else if (range.count.max === 0) pVoid = 1;
+    else pVoid = noneOf((ctx.di.byDomain.get(combo.suit) || []).reduce((s, e) => s + e.unseen, 0));
+    let notBeaten = 1;
+    if (combo.type === 'pair' || combo.type === 'tractor') {
+      // 更大的对子要同一个牌键的两张都在庄家手里
+      const keys = (ctx.di.byDomain.get(combo.suit) || [])
+        .filter((e) => e.unseen >= 2 && e.s > combo.units[0].strength).length;
+      notBeaten = Math.max(0, 1 - keys * (n / pool) * ((n - 1) / Math.max(1, pool - 1)));
+    } else if (combo.type === 'single') {
+      notBeaten = noneOf(this._unseenHigher(ctx.di, combo.suit, combo.units[0].strength));
+    }
+    const beatsIfVoid = this._dealerCanRuff(combo, ctx) ? 1 : 0;
+    return Math.max(0, Math.min(1, 1 - (pVoid * beatsIfVoid + (1 - pVoid) * (1 - notBeaten))));
+  }
+
+  /** S26：留权概率折成「稳赢程度」——S26_LO 以下 0，S26_HI 以上 1，中间线性。 */
+  _leadSure(keep) {
+    return Math.max(0, Math.min(1, (keep - S26_LO) / (S26_HI - S26_LO)));
   }
 
   /** 单大王的后手/扣底机会成本。仅用自己的余牌，rollout也遵守同一储备原则。 */
@@ -1599,6 +1680,8 @@ class GreedyStrategy {
           && mates.every((s) => knowledge.seats[s].domains.get('TRUMP').count.max === 0)
         : mates.every((s) => tv[s]));
     const ctx = { mem, di, sdy, knowledge, pointValues: state.config.pointValues };
+    // S26 护张：三家主牌打光时，记下手里每门「上面还有几张没出过的更大牌」的最大牌和它现有的护张数
+    if (FEAT_S26 && S26_DISCARD && sdy.trumpWatch && knowledge) ctx.cover = this._coverPlan(state, playerIdx, ctx);
     ctx.throwCooperation = buildThrowCooperation(state, playerIdx, ctx);
     ctx.suitControl = buildSuitControl(state, playerIdx, ctx);
     ctx.suitControlSafeFeed = !!(state.currentTrick && state.currentTrick.plays.length
@@ -2131,6 +2214,28 @@ class GreedyStrategy {
     return keep.reduce((best, cs) => this._scoreFollow(state, playerIdx, cs, ctx) > this._scoreFollow(state, playerIdx, best, ctx) + 1e-9 ? cs : best);
   }
 
+  /**
+   * S26 跟牌（接在 S23 后面）：三家主牌打光、庄家手里还有主（trumpWatch）时，S23 的条件放宽——庄家领副牌单张或对子（不看庄家还剩
+   * 几张）、这一墩归庄家且本家赢不了，原选择垫掉了 _sureTopCards 里这一门的牌，就改成不垫的合法跟法里贪心分最高的一手，
+   * 多送的分不超过 S26_MAX_PTS。三家都没主，这张顶张是之后唯一还能从庄家手里赢回一墩、拿回牌权的牌。
+   * 返回改出的牌；不改变时返回原选择。
+   */
+  _keepTopNoTrump(state, playerIdx, ctx, candidates, pick) {
+    if (!FEAT_S26 || !S26_FOLLOW) return pick;
+    const ti = state.trumpInfo, cfg = state.config, trick = state.currentTrick;
+    if (!trick || !trick.plays.length || !ctx.sdy.trumpWatch) return pick;
+    if (trick.leadPlayerIdx !== ctx.sdy.dealerIdx || trick.leadCombo.isTrump) return pick;
+    if (!(trick.leadCombo.type === 'single' || trick.leadCombo.type === 'pair')) return pick;
+    if (this._currentWinnerTeam(state, trick, ti, cfg) !== 0) return pick;
+    if (candidates.some((cs) => this._wouldWin(state, trick, playerIdx, cs, parseCombo(cs, ti, cfg)))) return pick;
+    const tops = this._sureTopCards(state, playerIdx, ctx, trick.leadCombo.suit);
+    if (!tops.size || !pick.some((c) => tops.has(c.id))) return pick;
+    const pickPts = pointsOf(pick, cfg);
+    const keep = candidates.filter((cs) => !cs.some((c) => tops.has(c.id)) && pointsOf(cs, cfg) <= pickPts + S26_MAX_PTS);
+    if (!keep.length) return pick;
+    return keep.reduce((best, cs) => this._scoreFollow(state, playerIdx, cs, ctx) > this._scoreFollow(state, playerIdx, best, ctx) + 1e-9 ? cs : best);
+  }
+
   _cashPlan(state, playerIdx, cards_, ctx) {
     if (!FEAT_ENTRY_PLAN || !ctx.knowledge) return { points: 0, runs: [], safe: [] };
     const key = playKey(cards_);
@@ -2565,7 +2670,50 @@ class GreedyStrategy {
         s -= 8;
       }
     });
+    // S26 护张：手里最大的牌还没轮到最大时，垫掉陪它过庄家领出的小牌——本来够、垫完不够——罚
+    if (sweepKeep && ctx.cover && ctx.cover.size) s -= this._coverBreakCost(cards_, hand, ti, ctx);
     return s;
+  }
+
+  /**
+   * S26 护张计划：每门副牌（庄家没示缺、公开还可能有）手里最大的牌上面还有 higher 张没出过的更大牌（这一墩桌上已打出的不算），
+   * 且没出过的牌里还有比它小的（庄家之后领得出它能压的牌），higher ≤ S26_COVER_MAX 时，记 { strength, cover, need }：
+   * cover = 本家这门里除它以外的张数（同点数的另一张也算护张），need = higher。
+   */
+  _coverPlan(state, playerIdx, ctx) {
+    const plan = new Map();
+    const k = ctx.knowledge;
+    if (!k || !k.consistent) return plan;
+    const ti = state.trumpInfo, hand = state.players[playerIdx].hand;
+    const dealer = k.seats[ctx.sdy.dealerIdx].domains;
+    for (const suit of ['S', 'H', 'C', 'D']) {
+      if (suit === ti.trumpSuit || ctx.sdy.voids.dealer.has(suit) || dealer.get(suit).count.max === 0) continue;
+      const mine = hand.filter((c) => domainOf(c, ti) === suit);
+      if (mine.length < 2) continue;
+      const strength = Math.max(...mine.map((c) => strengthInDomain(c, ti)));
+      let higher = 0, lower = 0;
+      // 记牌器的「没出过」不含这一墩桌上已打出的牌
+      for (const e of ctx.di.byDomain.get(suit) || []) {
+        if (e.s > strength) higher += e.unseen;
+        else if (e.s < strength) lower += e.unseen;
+      }
+      if (higher <= 0 || higher > S26_COVER_MAX || lower <= 0) continue;
+      plan.set(suit, { strength, cover: mine.length - 1, need: higher });
+    }
+    return plan;
+  }
+
+  /** S26：这一手垫完，某门最大牌的护张从够变成不够（低于它上面没出过的更大牌张数）时返回 S26_COVER，其余 0。最大牌本身被垫掉不算。 */
+  _coverBreakCost(cards_, hand, ti, ctx) {
+    let cost = 0;
+    const played = new Set(cards_.map((c) => c.id));
+    ctx.cover.forEach((info, suit) => {
+      if (info.cover < info.need) return;
+      const rest = hand.filter((c) => !played.has(c.id) && domainOf(c, ti) === suit);
+      if (!rest.some((c) => strengthInDomain(c, ti) >= info.strength)) return; // 最大牌一起垫掉了，护张无所谓
+      if (rest.length - 1 < info.need) cost += S26_COVER;
+    });
+    return cost;
   }
 
   /* --------------------- R5 残局搜索与规划复核 --------------------- */

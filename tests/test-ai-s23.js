@@ -27,7 +27,9 @@ const config = createConfig({ gameMode: 'san_da_yi', throwPenalty: 'penalty_smal
 const text = (cards) => cards.map((c) => (c.isJoker ? c.rank : c.suit + c.rank)).join('');
 const ids = (cards) => Array.from(cards, (c) => c.id).sort(); // Array.from：浏览器逻辑包在另一个 vm 里，数组原型不同
 const sorted = (list) => list.slice().sort();
-const OFF = { AI_S23: '0' };
+// 关 S23 看原出牌时把 S26 也关上：S26 的跟牌规则（三家无主时不看庄家剩牌也留顶张，条件比 S23 宽）在同一个局面会接手留牌
+const OFF = { AI_S23: '0', AI_S26: '0' };
+const NO_S26 = { AI_S26: '0' };
 
 /** 真实录像里存下来的局面（tests/fixtures/sure-top-keep.json 的一条记录）→ 牌局状态；current 是本墩已出的牌 */
 function replay(record) {
@@ -87,7 +89,7 @@ test('S23 输墩不垫现成的必赢牌：庄家领 ♣A、本家的 ♣A 同�
 
 test('S23 的门槛：多送的分超过 AI_S23_MAX_PTS、庄家剩牌超过 AI_S23_DEALER_MAX 时都不插手；AI_S23=0 关闭', () => {
   const record = FRAMES[0];
-  for (const flags of [{ AI_S23: '0' }, { AI_S23_MAX_PTS: '5' }, { AI_S23_DEALER_MAX: '4' }]) {
+  for (const flags of [{ AI_S23: '0', AI_S26: '0' }, { AI_S23_MAX_PTS: '5', AI_S26: '0' }, { AI_S23_DEALER_MAX: '4', AI_S26: '0' }]) {
     const st = replay(record);
     assert.equal(text(new (loadShared(flags))('normal').decidePlay(st, record.turn)), 'CA', JSON.stringify(flags));
   }
@@ -101,7 +103,8 @@ test('S23 只在庄家快打完时做：庄家手里还有 9 张、10 张的两�
   for (const record of SAME) {
     const st = replay(record), seat = record.turn, before = structuredClone(st);
     assert.ok(st.players[seat].hand.length - st.currentTrick.leadCombo.n > 6, `${label(record)}：庄家剩牌 > 6`);
-    const on = new SharedAttackStrategy();
+    // 只开 S23：第 1 个局面三家已经没有主牌，S26 的跟牌规则不看庄家剩牌、会留下这张牌（见本用例末尾）
+    const on = new (loadShared(NO_S26))('normal');
     const pick = on.decidePlay(st, seat);
     assert.deepEqual(ids(pick), sorted(record.expect.on), label(record));
     assert.deepEqual(sorted(record.expect.on), sorted(record.expect.off), `${label(record)}：开关前后出牌相同`);
@@ -110,7 +113,12 @@ test('S23 只在庄家快打完时做：庄家手里还有 9 张、10 张的两�
   }
   // 门槛放到 10 张，第 2 个局面（庄家剩 10 张、手里 ♠A 同点数、另一张 ♠5 带 5 分）就会改
   const record = SAME[1], st = replay(record);
-  assert.notEqual(text(new (loadShared({ AI_S23_DEALER_MAX: '10' }))('normal').decidePlay(st, record.turn)), text(new (loadShared(OFF))('normal').decidePlay(structuredClone(st), record.turn)));
+  assert.notEqual(text(new (loadShared({ AI_S23_DEALER_MAX: '10', AI_S26: '0' }))('normal').decidePlay(st, record.turn)), text(new (loadShared(OFF))('normal').decidePlay(structuredClone(st), record.turn)));
+  // 第 1 个局面（华哥-mxbemuqs 第 7 墩，庄家领 ♦A、本家的 ♦A 同大压不过，庄家还有 9 张）三家已无主牌：S26 的跟牌规则在这里留下 ♦A、改出 ♦J
+  const first = SAME[0], st1 = replay(first), ai = new SharedAttackStrategy(), ctx1 = ai._buildCtx(st1, first.turn);
+  assert.ok(first.source.startsWith('华哥-mxbemuqs') && ctx1.sdy.trumpWatch, '三家已无主牌');
+  assert.equal(text(ai.decidePlay(st1, first.turn)), 'DJ', 'S26：三家没主时这张 ♦A 是之后唯一能赢回牌权的牌，不垫');
+  assert.equal(text(new (loadShared(NO_S26))('normal').decidePlay(structuredClone(st1), first.turn)), 'DA', '关 S26：S23 照旧不插手');
 });
 
 test('S23 在真实录像局面上改牌的三个局面（线上估计、不桩采样）：庄家领 A / Q，闲家留住这门之后的最大牌', () => {

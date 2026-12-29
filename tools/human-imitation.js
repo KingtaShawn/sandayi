@@ -47,15 +47,23 @@ function loadShared(flags) {
   const shared = path.join(ROOT, 'miniprogram/ai/strategy-shared.js');
   const header = `'use strict';\nconst __flags = ${JSON.stringify(flags || {})};\n`;
   const patched = (file) => header + fs.readFileSync(file, 'utf8').replace(ENV_PATCH, 'function envFlag(name) { return __flags[name]; }');
-  const gMod = new Module(greedy, module);
-  gMod.filename = greedy; gMod.paths = Module._nodeModulePaths(path.dirname(greedy)); gMod.require = Module.createRequire(greedy);
-  gMod._compile(patched(greedy), greedy);
-  const sMod = new Module(shared, module);
-  sMod.filename = shared; sMod.paths = Module._nodeModulePaths(path.dirname(shared));
-  const real = Module.createRequire(shared);
-  sMod.require = (name) => (name === './strategy-greedy' ? gMod.exports : real(name));
-  sMod._compile(patched(shared), shared);
-  return sMod.exports.SharedAttackStrategy;
+  const compile = (file, map) => {
+    const m = new Module(file, module);
+    m.filename = file; m.paths = Module._nodeModulePaths(path.dirname(file));
+    const real = Module.createRequire(file);
+    m.require = (name) => (Object.prototype.hasOwnProperty.call(map, name) ? map[name] : real(name));
+    m._compile(patched(file), file);
+    return m.exports;
+  };
+  const gMod = compile(greedy, {});
+  // 两个模仿模型（S18 闲家、S19 庄家）各自 require('./strategy-greedy') 给候选打分：也要指向带开关的这一份，
+  // 否则变体里 S18 的修正、S19 的代打看到的仍是缺省开关下的贪心分（2026-12-29 S26 定点评估时发现）
+  const aMod = compile(path.join(ROOT, 'miniprogram/ai/attacker-imitation-model.js'), { './strategy-greedy': gMod });
+  const dMod = compile(path.join(ROOT, 'miniprogram/ai/dealer-imitation-model.js'), { './strategy-greedy': gMod });
+  const sMod = compile(shared, {
+    './strategy-greedy': gMod, './attacker-imitation-model': aMod, './dealer-imitation-model': dMod
+  });
+  return sMod.SharedAttackStrategy;
 }
 
 /* =============================== 特征和前向：实现在产品模块 ai/dealer-imitation-model.js，训练和线上用同一份 =============================== */

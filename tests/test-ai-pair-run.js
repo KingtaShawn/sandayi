@@ -301,8 +301,10 @@ test('真实局面：无主闲家有庄家吃不下的 ♥9♥9 时领对子，�
   const before = structuredClone(st);
   assert.deepEqual(names(ai.decidePlay(st, seat)), ['H9', 'H9']);
   assert.deepEqual(st, before, '不修改牌局');
-  // 线上原来的选择（S20 关）是 ♥A：门内最大单 +7、缺门逼主 +6，与对子的 13 分并列而候选顺序单张在前
-  assert.deepEqual(names(loadStrategy(FILE, { AI_S20: '0' }).decidePlay(replayFixture(), seat)), ['HA']);
+  // 线上原来的选择（S20、S26 都关）是 ♥A：门内最大单 +7、缺门逼主 +6，与对子的 13 分并列而候选顺序单张在前
+  // （只关 S20 时 S26 的领出规则也会领这对：♥A 会被将吃、♥9♥9 庄家吃不下）
+  assert.deepEqual(names(loadStrategy(FILE, { AI_S20: '0', AI_S26: '0' }).decidePlay(replayFixture(), seat)), ['HA']);
+  assert.deepEqual(names(loadStrategy(FILE, { AI_S20: '0' }).decidePlay(replayFixture(), seat)), ['H9', 'H9']);
   // 按真实手牌核对规则事实（只用于验证这个局面）：领 ♥A 庄家多数跟法能赢墩，领 ♥9♥9 没有跟法能赢
   const dealerWins = (cards) => {
     const next = transition(structuredClone(st), { type: 'PLAY', playerIdx: seat, cards, ts: 0 });
