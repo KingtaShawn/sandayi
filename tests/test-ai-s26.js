@@ -2,6 +2,7 @@
 // S26 回归（默认开，AI_S26=0 关；AI_S26_LEAD / AI_S26_FOLLOW / AI_S26_DISCARD = 0 分别关三条）：
 // 三家主牌打光、庄家手里还有主时（trumpWatch），闲家 ① 领出按「庄家夺不走这一墩」的概率加分（0.75 以上都算稳赢、加满分，
 // 它们之间仍按原来的分排），② 输墩不垫这一门「这一墩打完就是最大」的牌（S23 的条件在这个局面下放宽），③ 垫牌不拆掉最大牌的护张
+// （护张要够再扛一次对子领出，AI_S26_COVER_EXTRA；收尾的「最少送分 + 守门长度」不换成拆护张的垫法）
 // （用户 2026-12-28 指出：周日华哥 09:45、轩的小世界 19:25 两局真人当庄被满分，「三家没有配合好」；docs/AI-LONG-TERM-UPGRADE.md 的 S26 一节）。
 //   · 真实录像里走到并存下来的局面（tests/fixtures/no-trump-lead.json）：改牌的几个（含那两局）、不改的几个；
 //   · 规则本体只在「三家无主 + 庄家领这一门 + 这一墩归庄家 + 本家赢不了」时插手，多送的分有上限；
@@ -124,7 +125,7 @@ test('S26 跟牌：庄家领 ♥8♥8 时西家留 ♥A、出 ♥5♥K，不为�
   assert.deepEqual(st, before, '不修改牌局');
 });
 
-test('S26 垫牌：三家没主后，东家不把 ♠K 下面的 ♠6 ♠8♠8 当废牌垫掉（2026-12-27 轩的小世界那局第 6 墩）', () => {
+test('S26 垫牌：三家没主后，东家黑桃 5 张都留着，不把 ♠K 下面的 ♠6 ♠8♠8 当废牌垫掉（2026-12-27 轩的小世界那局第 6 墩）', () => {
   const record = FRAMES.find((r) => r.source === '轩的小世界-my5rhu9j-qmjnyowmxuo.json' && r.actionIdx === 27);
   const st = replay(record), seat = record.turn, before = structuredClone(st), ai = new SharedAttackStrategy();
   const ti = st.trumpInfo, ctx = ai._buildCtx(st, seat), hand = st.players[seat].hand;
@@ -138,16 +139,25 @@ test('S26 垫牌：三家没主后，东家不把 ♠K 下面的 ♠6 ♠8♠8 �
   const plan = ctx.cover.get('S');
   assert.ok(plan, '黑桃在护张计划里');
   assert.equal(plan.need, 2, '♠K 上面还有两张 ♠A 没出过');
+  assert.equal(plan.want, 4, '过掉 ♠A♠A 那一轮之后，还得再扛一次对子领出');
   assert.equal(plan.cover, 4, '手里有 4 张小牌陪它');
   const at = (rank) => hand.find((c) => c.suit === 'S' && c.rank === rank);
   const d = (rank) => hand.find((c) => c.suit === 'D' && c.rank === rank);
-  assert.equal(ai._coverBreakCost([at('6'), at('8'), hand.filter((c) => c.suit === 'S' && c.rank === '8')[1]], hand, ti, ctx), 12, '垫掉 ♠6♠8♠8：护张从 4 张变 1 张，不够，罚 12');
-  assert.equal(ai._coverBreakCost([d('6'), at('6'), d('7')], hand, ti, ctx), 0, '垫 ♦6♠6♦7：还剩 3 张，够');
+  assert.equal(ai._coverBreakCost([at('6'), at('8'), hand.filter((c) => c.suit === 'S' && c.rank === '8')[1]], hand, ti, ctx), 12, '垫掉 ♠6♠8♠8：护张从 4 张变 1 张，连 ♠A♠A 那一轮都扛不住，罚 12');
+  assert.equal(ai._coverBreakCost([d('6'), at('6'), d('7')], hand, ti, ctx), 12, '垫 ♦6♠6♦7：护张剩 ♠9 8 8，♠A♠A 逼出 ♠8♠8 之后只剩 ♠K 9，再来一个对子领出 ♠K 就被逼出去，罚 12');
+  assert.equal(ai._coverBreakCost([d('6'), d('7'), d('8')], hand, ti, ctx), 0, '垫 ♦6♦7♦8：5 张黑桃都在，够');
   assert.equal(text(pick(OFF, st, seat)), 'S6S8S8', 'AI_S26=0 时照录像垫 ♠6♠8♠8');
   assert.equal(text(pick(NO_DISCARD, st, seat)), 'S6S8S8', 'AI_S26_DISCARD=0 时照录像垫 ♠6♠8♠8');
+  assert.equal(text(pick({ AI_S26_COVER_EXTRA: '0' }, st, seat)), 'D6S6D7', 'AI_S26_COVER_EXTRA=0（只算过掉 ♠A♠A 那一轮）：垫 ♦6 ♠6 ♦7，留 ♠K 9 8 8');
+  // 收尾的「最少送分 + 守门长度」不再把它换成拆护张的垫法：东家是方块守门人，垫 3 张方块守门长度差 1，照旧会被换成 ♠6♠8♠8
   const out = ai.decidePlay(st, seat);
-  assert.equal(text(out), 'D6S6D7', 'S26 改垫 ♦6 ♠6 ♦7：♠K 还留着 3 张护张，庄家 ♠A♠A 抽对时它出得来');
+  assert.deepEqual(ids(out), sorted(['0D7', '0D8', '1D6']), 'S26 改垫 ♦6 ♦7 ♦8：♠K 9 8 8 6 一张不动，♠A♠A 逼出 ♠8♠8、再一个对子领出逼出 ♠9 6，♠K 还在');
   assert.equal(validatePlay(st, seat, out).ok, true);
+  const cands = legalMoves(st, seat);
+  const finalize = new SharedAttackStrategy();
+  const from = cands.find((cs) => text(cs) === 'S6S8S8');
+  const fixed = finalize._finalizeAttackerPlay(st, seat, finalize._buildCtx(st, seat), cands, from);
+  assert.equal(finalize._coverBreakCost(fixed, hand, ti, finalize._buildCtx(st, seat)), 0, '收尾规则拿到拆护张的垫法时，换成不拆护张的');
   assert.deepEqual(st, before, '不修改牌局');
 });
 

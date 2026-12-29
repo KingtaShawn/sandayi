@@ -289,7 +289,12 @@ class SharedAttackStrategy extends GreedyStrategy {
     if (FEAT_S11_FINALIZE && dealerPlayed && trick.leadCombo.n >= 2
         && this._currentWinnerTeam(state, trick, ti, cfg) === 0) {
       const minPts = Math.min(...candidates.map((cards) => pointsOf(cards, cfg)));
-      const floor = candidates.filter((cards) => pointsOf(cards, cfg) === minPts);
+      let floor = candidates.filter((cards) => pointsOf(cards, cfg) === minPts);
+      // S26：三家没主时，把某门最大牌的护张垫不够的垫法不进「最少送分」这一档（都垫不够时照旧），免得守门长度把贪心选好的垫法换成拆护张的
+      if (ctx.cover && ctx.cover.size) {
+        const kept = floor.filter((cards) => !this._coverBreakCost(cards, hand, ti, ctx));
+        if (kept.length) floor = kept;
+      }
       const inFloor = floor.some((cards) => playKey(cards) === playKey(pick));
       return floor.reduce((best, cards) => loss(cards) < loss(best)
         || (loss(cards) === loss(best) && !inFloor && score(cards) > score(best) + 1e-9) ? cards : best,

@@ -395,9 +395,11 @@ const S25_PAIR = envFlag('AI_S25_PAIR') !== '0';
 //      本家任何一手都赢不了时，这一门「这一墩打完就是最大」的牌不垫（_sureTopCards 的口径），不看庄家还剩几张。多送的分不超过
 //      S26_MAX_PTS。（那一局第 9 墩西家跟 ♥8♥8 出了 ♥5♥A：为少送 5 分扔掉 ♥A，下一墩庄家领 ♥K 时西家只剩 ♥K，白送 20 分。）
 //   ③ 垫牌（_discardKeep）：手里某门最大的牌上面还有 h 张没出过的更大牌时，它要等那 h 张出完才轮到最大，手里得留够 h 张小牌
-//      陪它过掉庄家的领出；本来够、这一手垫完不够的，罚 S26_COVER。
+//      陪它过掉庄家的领出；本来够、这一手垫完不够的，罚 S26_COVER。过掉那一轮之后还得再扛一次对子领出（有门必跟，只剩
+//      K 加一张时对子一来 K 就被逼出去），所以护张要 h + S26_COVER_EXTRA 张才算够。（轩的小世界那局第 6 墩东家 ♠K 9 8 8 6：
+//      留 ♠K 9 8 8 时第 9 墩 ♠A♠A 逼出 ♠8♠8、第 10 墩 ♠5♠5 逼出 ♠K，完全信息下仍是 200；留 5 张则 175。）
 // AI_S26=0 关；AI_S26_LEAD / AI_S26_FOLLOW / AI_S26_DISCARD = 0 分别关三条；AI_S26_W、AI_S26_LO、AI_S26_HI、AI_S26_MAX_PTS、
-// AI_S26_COVER 调权重，AI_S26_COVER_MAX 是还差几张到顶才管（缺省 4）。
+// AI_S26_COVER 调权重，AI_S26_COVER_MAX 是还差几张到顶才管（缺省 4），AI_S26_COVER_EXTRA 是过掉那一轮之后还要多留几张（缺省 2）。
 const FEAT_S26 = envFlag('AI_S26') !== '0';
 const S26_LEAD = envFlag('AI_S26_LEAD') !== '0';
 const S26_FOLLOW = envFlag('AI_S26_FOLLOW') !== '0';
@@ -408,6 +410,7 @@ const S26_HI = envNumber('AI_S26_HI', 0.75);
 const S26_MAX_PTS = envNumber('AI_S26_MAX_PTS', 10);
 const S26_COVER = envNumber('AI_S26_COVER', 12);
 const S26_COVER_MAX = envNumber('AI_S26_COVER_MAX', 4);
+const S26_COVER_EXTRA = envNumber('AI_S26_COVER_EXTRA', 2);
 
 /** S22：手里的对子整组、余下的散单各一组，同一张牌只算一次（handUnits 把对子和拆开的单张都列出，会重复计） */
 function leadUnits(hand) {
@@ -2677,8 +2680,9 @@ class GreedyStrategy {
 
   /**
    * S26 护张计划：每门副牌（庄家没示缺、公开还可能有）手里最大的牌上面还有 higher 张没出过的更大牌（这一墩桌上已打出的不算），
-   * 且没出过的牌里还有比它小的（庄家之后领得出它能压的牌），higher ≤ S26_COVER_MAX 时，记 { strength, cover, need }：
-   * cover = 本家这门里除它以外的张数（同点数的另一张也算护张），need = higher。
+   * 且没出过的牌里还有比它小的（庄家之后领得出它能压的牌），higher ≤ S26_COVER_MAX 时，记 { strength, cover, need, want }：
+   * cover = 本家这门里除它以外的张数（同点数的另一张也算护张），need = higher（陪它过掉更大牌的那一轮领出），
+   * want = higher + S26_COVER_EXTRA（过掉那一轮之后还得再扛一次对子领出：有门必跟，只剩 K 加一张时对子一来 K 就被逼出去）。
    */
   _coverPlan(state, playerIdx, ctx) {
     const plan = new Map();
@@ -2698,20 +2702,23 @@ class GreedyStrategy {
         else if (e.s < strength) lower += e.unseen;
       }
       if (higher <= 0 || higher > S26_COVER_MAX || lower <= 0) continue;
-      plan.set(suit, { strength, cover: mine.length - 1, need: higher });
+      plan.set(suit, { strength, cover: mine.length - 1, need: higher, want: higher + S26_COVER_EXTRA });
     }
     return plan;
   }
 
-  /** S26：这一手垫完，某门最大牌的护张从够变成不够（低于它上面没出过的更大牌张数）时返回 S26_COVER，其余 0。最大牌本身被垫掉不算。 */
+  /**
+   * S26：这一手垫完，某门最大牌的护张从够变成不够时返回 S26_COVER，其余 0。最大牌本身被垫掉不算。
+   * 「够」有两档：本来够陪它过掉更大牌的那一轮领出、垫完不够；或者本来还够再扛一次对子领出、垫完不够。
+   */
   _coverBreakCost(cards_, hand, ti, ctx) {
     let cost = 0;
     const played = new Set(cards_.map((c) => c.id));
     ctx.cover.forEach((info, suit) => {
-      if (info.cover < info.need) return;
       const rest = hand.filter((c) => !played.has(c.id) && domainOf(c, ti) === suit);
       if (!rest.some((c) => strengthInDomain(c, ti) >= info.strength)) return; // 最大牌一起垫掉了，护张无所谓
-      if (rest.length - 1 < info.need) cost += S26_COVER;
+      const after = rest.length - 1;
+      if ((info.cover >= info.need && after < info.need) || (info.cover >= info.want && after < info.want)) cost += S26_COVER;
     });
     return cost;
   }
