@@ -411,6 +411,39 @@ const S26_MAX_PTS = envNumber('AI_S26_MAX_PTS', 10);
 const S26_COVER = envNumber('AI_S26_COVER', 12);
 const S26_COVER_MAX = envNumber('AI_S26_COVER_MAX', 4);
 const S26_COVER_EXTRA = envNumber('AI_S26_COVER_EXTRA', 2);
+// S27（2026-12-30 用户指出：「不知道你一直为什么执着于让 AI 闲家朝着一门庄家没有的副牌猛攻，如果这门副牌大家都没分，
+// 这样只会让庄家跑掉其他的无用副牌」）。庄家示缺的副门，领空牌逼主的加成（v4）和 S8 / _unproductiveVoidLead 的罚，判「这门有没有分」
+// 用的都是「未见分」，而未见分把底牌算在内。庄家示缺的那一门，分多半正是他埋底时埋掉的——真人当庄 605 局里闲家往示缺门领出时，
+// 这门未见分牌 1 张的 83% 在底里、2 张 78%、3 张 64%、4 张以上 43%（两个账号、各手牌数段都差不多）。所以 S8 的「≤5 分算没分」
+// 和「白送庄家垫牌」的罚在真实牌局里几乎不触发（1547 次里 9 次），逼主的 +6 照加。华哥 12-30 12:11 局（♣ 主，合同 100）：
+// 第 6 墩庄家垫 ♥7 示缺黑桃后黑桃只剩东家一张 ♠5，北家第 7、8、9 墩连领 ♠A ♠Q ♠J（贪心分 13 / 17 / 15，
+// = 逼主 +6 +「自己手里这门的最大单张」+7），庄家垫掉 ♦3 ♦7 之后将吃收 15 分。
+// 规则（用户定稿：「只要估计没分，闲家就一个都不主动攻，除非判断有闲家已经也没有这门副牌了，可以跑其他的分」）：
+//   · 庄家示缺的这一门，「三家闲家手里还有的分」= 自己手里这门 的分 + 未见分 × (1 − 在底里的比例)，未见分牌 ≤ S27_FEW 张时
+//     比例取 S27_BOTTOM_FEW，再多取 S27_BOTTOM_MANY；这个数 ≤ S27_DRY 就算「大家都没分」（_voidSuitDry）。
+//   · 算没分、又没有队友示缺这门（没人能借这一墩垫掉别的门的分）的门，一个都不主动攻（_voidAttackBanned）：不给逼主加成和
+//     清障 / 甩牌张数加成，罚 S27_PEN + 每多一张 4（最多再加 8）；庄家能不能将吃、上一墩他吃没吃、有没有可垫的分门都一样。
+//     有队友示缺这门时是跑分窗口，照原样打。
+//   · 收尾（_avoidDryVoidLead）：中盘推演、前期规划、让牌哪一级选了这种领出，而别的门还有合法领出，就换成别的门里贪心分最高的
+//     那一手；真人闲家模型（S18）也不把领出改成这种门。残局精确搜索定的不插手；三家无主时只有这一手稳赢、别门没有稳赢的
+//     领出才留着保牌权（S26）。
+//   只有禁攻门自己的分变了：_unproductiveVoidLead 对它一律算白送（_switchAfterFreeDiscard 的源门随之按 0 分算）；别的领出
+//   （包括有队友示缺的例外门）的 S8、清障、S20 跑分估计都还是 main 的口径，不变。
+//   · 收局例外（S27_MIN_HAND，缺省 8）：领出者手牌 ≤ 8 张时整条规则不生效，打分、收尾、S18 那一道都回到 AI_S27=0 的口径。
+//     用户说的是「垫更多的副牌」——那得庄家手里还有废副牌可垫。真人当庄 605 局里桌上 0 分的示缺门领出 1556 次（上帝视角看
+//     庄家的手牌）：他手里没废副牌的占比，领出时手牌 1～4 张 85%、5～8 张 51%、9～12 张 25%、13 张以上 5%；没废副牌时他
+//     85%～91% 用主毙（垫的也全是必赢牌），有废副牌时只 32%～41%，其余都在垫废牌。收局再禁攻，闲家的稳赢张空吃一墩，
+//     庄家的主牌和必赢牌留到最后吃末墩（底牌 30～45 分）。整局重放 605 副：整条规则闲家 226 胜，全关 239，只在 9 张以上
+//     执行 237（对全关 8 胜 10 负）。AI_S27_MIN_HAND=0 是用户原话版（一个都不攻，不分时段）。
+// AI_S27=0 关；关着时就是原来的「未见分 + 自己的分」和原来的几条附加条件。AI_S27_FINALIZE=0 只关收尾那一道（打分里的罚照旧）。
+const FEAT_S27 = envFlag('AI_S27') !== '0';
+const S27_FINALIZE = envFlag('AI_S27_FINALIZE') !== '0';
+const S27_DRY = envNumber('AI_S27_DRY', 5);
+const S27_FEW = envNumber('AI_S27_FEW', 2);
+const S27_BOTTOM_FEW = envNumber('AI_S27_BOTTOM_FEW', 0.8);
+const S27_BOTTOM_MANY = envNumber('AI_S27_BOTTOM_MANY', 0.5);
+const S27_PEN = envNumber('AI_S27_PEN', 14);
+const S27_MIN_HAND = envNumber('AI_S27_MIN_HAND', 8); // 收局例外：领出者手牌 ≤ 这个数时整条规则不生效（见文件头 S27）
 
 /** S22：手里的对子整组、余下的散单各一组，同一张牌只算一次（handUnits 把对子和拆开的单张都列出，会重复计） */
 function leadUnits(hand) {
@@ -897,6 +930,12 @@ class GreedyStrategy {
       if (!isLead && !exactSolved) pick = this._keepSureTop(state, playerIdx, ctx, candidates, pick); // S23：输墩不垫现成的必赢牌
       if (!isLead && !exactSolved) pick = this._cheapestWinner(state, playerIdx, ctx, candidates, pick); // S25：末家几张牌都能赢时出最小的
       if (!isLead && !exactSolved) pick = this._keepTopNoTrump(state, playerIdx, ctx, candidates, pick); // S26：三家主牌打光时输墩不垫必赢的顶张
+      // S27 收尾：庄家示缺、估着没分、没有队友示缺的门一个都不主动攻——前面哪一级（中盘推演、前期规划、让牌）选了它，
+      // 而别的门还有合法领出时，换成别的门里贪心分最高的那一手。残局精确搜索定的不插手；三家无主时只有这一手稳赢、别门没有
+      // 稳赢的领出才留着保牌权（S26）。
+      if (isLead && this._s27Applies(state, playerIdx) && S27_FINALIZE && !exactSolved) {
+        pick = this._avoidDryVoidLead(state, playerIdx, ctx, candidates, pick);
+      }
     }
     // 铁律：二次校验；失败回退首个候选
     const check = validatePlay(view, playerIdx, pick);
@@ -975,11 +1014,77 @@ class GreedyStrategy {
     return pick;
   }
 
-  /** 已无分的绝门不是天然逼主口；庄家还能垫其他分门时，应计入跑分窗口损失。 */
+  /** S27：庄家示缺的那一门，未见分在底里的比例——未见分牌 ≤ S27_FEW 张时 S27_BOTTOM_FEW，再多 S27_BOTTOM_MANY。 */
+  _pointsInBottomShare(dom) {
+    let cards = 0;
+    for (const e of dom.entries) if (e.points > 0) cards += e.n;
+    return cards <= S27_FEW ? S27_BOTTOM_FEW : S27_BOTTOM_MANY;
+  }
+
+  /** S27：庄家示缺的这一门，三家闲家手里还有多少分（估计值，见文件头 S27）。AI_S27 关着时就是原来的「未见分 + 自己的分」。 */
+  _voidSuitLivePoints(state, playerIdx, suit, ctx) {
+    const dom = ctx.knowledge.domains.get(suit);
+    if (!FEAT_S27) return dom.remainingPoints;
+    return dom.remainingPoints - dom.unseenPoints * this._pointsInBottomShare(dom);
+  }
+
+  /** S27：庄家示缺的这一门算不算「大家都没分」。关着时沿用原口径：严格档要未见分恰好 0，宽松档 ≤5（开着时两档同义）。 */
+  _voidSuitDry(state, playerIdx, suit, ctx, strict) {
+    const pts = this._voidSuitLivePoints(state, playerIdx, suit, ctx);
+    return FEAT_S27 ? pts <= S27_DRY : (strict ? pts === 0 : pts <= 5);
+  }
+
+  /** S27 在这一手是否生效：开关开着，且不在收局例外段（领出者手牌 ≤ S27_MIN_HAND 张时整条规则不生效，0 = 没有例外段）。打分、收尾、
+   *  _unproductiveVoidLead、S18 那一道都先问它。 */
+  _s27Applies(state, playerIdx) {
+    return FEAT_S27 && !(S27_MIN_HAND && state.players[playerIdx].hand.length <= S27_MIN_HAND);
+  }
+
+  /**
+   * S27：这一门是不是「不许主动攻」的门——庄家已示缺、估着大家都没分，而且没有队友示缺这门。
+   * 用户 2026-12-30：「只要估计没分，闲家就一个都不主动攻，除非判断有闲家已经也没有这门副牌了，可以跑其他的分」。
+   * 有队友示缺这门时是跑分窗口：他可以借这一墩垫掉别的门的分，照原样打。只用公开信息。
+   */
+  _voidAttackBanned(state, playerIdx, suit, ctx) {
+    return !!(this._s27Applies(state, playerIdx) && ctx && ctx.sdy && !ctx.sdy.isDealer && ctx.knowledge && ctx.knowledge.consistent
+      && suit !== 'TRUMP' && ctx.sdy.voids && ctx.sdy.voids.dealer.has(suit)
+      && !ctx.sdy.voids.others.has(suit) && this._voidSuitDry(state, playerIdx, suit, ctx, false));
+  }
+
+  /** S27：这一手领出是不是不许主动攻的那种（庄家示缺、估着没分、没有队友示缺的副门；八张同点甩不算） */
+  _isBannedVoidLead(state, playerIdx, cards, ctx) {
+    const combo = parseCombo(cards, state.trumpInfo, state.config);
+    return !!(combo && !combo.isTrump && combo.type !== 'eight' && this._voidAttackBanned(state, playerIdx, combo.suit, ctx));
+  }
+
+  /** S27 收尾：前面哪一级选了不许主动攻的那种领出（中盘推演、前期规划、让牌、真人闲家模型），而别的门还有合法领出时，
+   *  换成别的门里贪心分最高的那一手；只剩这种领出时照出。 */
+  _avoidDryVoidLead(state, playerIdx, ctx, candidates, pick) {
+    if (!this._isBannedVoidLead(state, playerIdx, pick, ctx)) return pick;
+    const alts = candidates.filter((cs) => !this._isBannedVoidLead(state, playerIdx, cs, ctx));
+    if (!alts.length) return pick;
+    // 三家无主时（S26）牌权交出去就回不来：只有这一手稳赢、别门没有稳赢的领出时，宁可送庄家一张垫牌也留住牌权
+    if (ctx.sdy.trumpWatch) {
+      const sure = (cs) => this._leadSure(this._leadKeepProb(state, playerIdx, parseCombo(cs, state.trumpInfo, state.config), ctx));
+      if (sure(pick) >= 1 && !alts.some((cs) => sure(cs) >= 1)) return pick;
+    }
+    let best = alts[0], bestScore = -Infinity;
+    for (const cs of alts) {
+      const s = this._scoreLead(state, playerIdx, cs, ctx);
+      if (s > bestScore) { bestScore = s; best = cs; }
+    }
+    return best;
+  }
+
+  /** 已无分的绝门不是天然逼主口；庄家还能垫其他分门时，应计入跑分窗口损失。
+   *  S27 开着时：庄家示缺、估着没分、没有队友示缺的门（不许主动攻的那些）一律算，不再看庄家能不能将吃、有没有可垫的分门、
+   *  上一墩他吃没吃、手牌多少；有队友示缺的门是例外，照原样打，仍走下面的原口径（AI_S27=0 也走原口径）。 */
   _unproductiveVoidLead(state, playerIdx, combo, ctx) {
     const k = ctx && ctx.knowledge;
     if (!k || !k.consistent || ctx.sdy.isDealer || combo.isTrump || combo.type === 'eight'
-        || !ctx.sdy.voids.dealer.has(combo.suit) || k.domains.get(combo.suit).remainingPoints !== 0
+        || !ctx.sdy.voids.dealer.has(combo.suit)) return false;
+    if (this._s27Applies(state, playerIdx) && !ctx.sdy.voids.others.has(combo.suit)) return this._voidSuitDry(state, playerIdx, combo.suit, ctx, false);
+    if (k.domains.get(combo.suit).remainingPoints !== 0
         || state.players[playerIdx].hand.length <= Math.max(2, combo.n) || !this._dealerCanRuff(combo, ctx)) return false;
     const dealer = ctx.sdy.dealerIdx;
     const window = ['S', 'H', 'C', 'D'].some((s) => s !== combo.suit
@@ -1019,7 +1124,7 @@ class GreedyStrategy {
     for (const t of recent) for (const suit of new Set(offSuits(t))) drops.set(suit, (drops.get(suit) || 0) + 1);
 
     let best = null, bestValue = -Infinity;
-    const sourcePoints = ctx.knowledge.domains.get(lead.suit).remainingPoints;
+    const sourcePoints = FEAT_S27 && dry ? 0 : ctx.knowledge.domains.get(lead.suit).remainingPoints;
     for (const cards of candidates) {
       const combo = parseCombo(cards, ti, cfg);
       if (!combo || combo.isTrump || combo.suit === lead.suit || !['single', 'pair'].includes(combo.type)) continue;
@@ -1344,6 +1449,9 @@ class GreedyStrategy {
     // 末墩抠底意识：剩最后一墩（手牌=领出张数）且攻方 → 最大牌
     const isLastTrick = hand.length === cards_.length;
     const freeDiscard = ctx && this._unproductiveVoidLead(state, playerIdx, combo, ctx);
+    // S27：庄家示缺、估着大家都没分、又没有队友示缺的门——不许主动攻（见文件头 S27）
+    const banned = !!(FEAT_S27 && ctx && !ctx.sdy.isDealer && combo.type !== 'eight'
+      && this._voidAttackBanned(state, playerIdx, combo.suit, ctx));
     if (isLastTrick && !isDealerTeam) {
       score += 50 + this._maxStrength(cards_, ti) / 100;
     }
@@ -1368,6 +1476,7 @@ class GreedyStrategy {
       if (!combo.isTrump && ctx.sdy.voids && ctx.sdy.voids.dealer.has(combo.suit)
           && (!FEAT_S6 || !['throw'].includes(combo.type)
             || !this._protectedThrow(combo, ctx))
+          && !banned
           && (!FEAT_POINT_PLAN || this._dealerCanRuff(combo, ctx))) {
         score += (freeDiscard ? 0 : 6) - pointsOf(cards_, cfg) * 1.5;
         // S8：源门无分的结构续出惩罚（单/对/甩全覆盖）
@@ -1416,7 +1525,7 @@ class GreedyStrategy {
       // → 带对甩牌的「领分仍罚」与 R2 将吃风险都应撤销，反而按对子数加成：
       // 牌谱里 ♠KKQQ/♥6644 类带对甩在庄家无主对时 100% 收墩（庄家垫大牌都
       // 没用），纯单张甩则被两张小主廉价将吃全灭——带对是闲家甩牌的护甲。
-      if (FEAT_S6 && combo.type === 'throw' && !combo.isTrump && combo.units.length
+      if (FEAT_S6 && combo.type === 'throw' && !combo.isTrump && combo.units.length && !banned
           && ctx.sdy.voids && ctx.sdy.voids.dealer.has(combo.suit)) {
         const pairs = combo.units.reduce((n, u) => n + (u.type === 'single' ? 0 : u.cards.length / 2), 0);
         if (pairs > 0 && !this._dealerCanRuff(combo, ctx)) {
@@ -1467,7 +1576,7 @@ class GreedyStrategy {
     }
     if (ctx && !ctx.sdy.isDealer && FEAT_POINT_PLAN) {
       score += this._attackerLeadPlan(state, playerIdx, cards_, combo, ctx);
-      if (!combo.isTrump && ctx.sdy.voids.dealer.has(combo.suit) && !freeDiscard) {
+      if (!combo.isTrump && ctx.sdy.voids.dealer.has(combo.suit) && !freeDiscard && !banned) {
         // 风险/送分成本仍由上方计入；短门先清大牌，长门的合法甩牌按消耗张数加权。
         score += clearanceValue(cards_, hand, ti, ctx.throwCooperation);
         if (combo.type === 'throw' && hand.filter((c) => domainOf(c, ti) === combo.suit).length >= 4) {
@@ -1476,6 +1585,8 @@ class GreedyStrategy {
       }
       if (freeDiscard) score -= 8 + Math.min(8, (combo.n - 1) * 4);
     }
+    // S27：不许主动攻的门，逼主加成、清障、甩牌张数加成都不给，另罚 S27_PEN（每多一张再加 4，最多 8）
+    if (banned) score -= S27_PEN + Math.min(8, (combo.n - 1) * 4);
     // S26 领出：三家主牌打光、庄家手里还有主（trumpWatch）时，牌权让出去就再也将不回来——
     // 按「庄家夺不走这一墩」的概率加分：稳赢的先兑现，不把牌权领进庄家的将吃口。
     // 概率过 S26_HI 的都算稳赢、加满分，它们之间仍按原来的分排（带分的稳对子、稳甩不被单张 A 反超）；S26_LO 以下不加。

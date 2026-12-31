@@ -252,11 +252,15 @@ test('S16：真人独自坐庄、队友在压、庄家还没出手时，不改�
 const AM = require('../miniprogram/ai/attacker-imitation-model');
 const keyOf = (cs) => cs.map((c) => c.id).sort().join('+');
 
-/** 从 position(seed) 起全桌用普通贪心走 step 步（不经过 S18），停在那一帧 */
-function frameAt(seed, step) {
+/** 从 position(seed) 起全桌用普通贪心走 step 步（不经过 S18），停在那一帧；nextAttacker 时若停下的这一帧是庄家在出，就再走到下一个闲家出牌 */
+function frameAt(seed, step, nextAttacker) {
   let st = position(seed);
   const plain = new GreedyStrategy();
   for (let i = 0; i < step && st.phase === 'PLAYING'; i++) st = transition(st, { type: 'PLAY', playerIdx: st.turnIdx, cards: plain.decidePlay(st, st.turnIdx), ts: 0 });
+  // 闲家领出规则一改（2026-12-30 S27），同一局走到同一步时轮到谁会变；只量特征的用例要的是「闲家在出牌」的任意一帧
+  for (let guard = 0; nextAttacker && st.phase === 'PLAYING' && st.turnIdx === st.dealerIdx && guard < 4; guard++) {
+    st = transition(st, { type: 'PLAY', playerIdx: st.turnIdx, cards: plain.decidePlay(st, st.turnIdx), ts: 0 });
+  }
   assert.equal(st.phase, 'PLAYING', '牌局应还没结束');
   assert.notEqual(st.turnIdx, st.dealerIdx, '轮到闲家出牌');
   return st;
@@ -325,7 +329,7 @@ test('S18：模型只看这家自己能知道的信息（候选在公开决策�
   assert.equal(AM.D, AM.CAND_DIM + AM.CTX_DIM);
   const ai = new SharedAttackStrategy();
   for (const [seed, step] of [[47003, 52], [47014, 52], [47014, 76]]) {
-    const st = frameAt(seed, step), seat = st.turnIdx, base = basePick(ai, st, true);
+    const st = frameAt(seed, step, true), seat = st.turnIdx, base = basePick(ai, st, true);
     const open = AM.featurize(st, seat, base);
     const truth = legalMoves(st, seat).map(keyOf);
     assert.ok(open.legal.length >= 1 && open.legal.every((cs) => truth.includes(keyOf(cs))), '候选是引擎合法出法的子集（公开视图下不保证成立的甩牌不进候选）');

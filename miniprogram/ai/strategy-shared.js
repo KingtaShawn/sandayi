@@ -68,6 +68,9 @@ const FEAT_S21_S18 = envFlag('AI_S21_S18') !== '0';
 // S22（默认开，AI_S22=0 关；strategy-greedy.js 的 _handoffLead）：让牌权给强牌队友的领出不再交给 S18 改写——
 // S18 学的是真人闲家的领出习惯，会把这一手改回自己认为最好的领出，让牌就落空了。AI_S22_S18=0 时仍交给 S18。
 const FEAT_S22_S18 = envFlag('AI_S22_S18') !== '0';
+// S27（默认开，AI_S27=0 关；strategy-greedy.js 的 _voidAttackBanned）：庄家示缺、估着没分、没有队友示缺的门不许主动攻，
+// S18 也不把领出改成这种门；收局 8 张以内（AI_S27_MIN_HAND）整条规则不生效，这一道跟着不生效（_isBannedVoidLead 里判）。
+const FEAT_S27_S18 = envFlag('AI_S27') !== '0' && envFlag('AI_S27_FINALIZE') !== '0';
 
 function canShareHands(state, viewerIdx) {
   if (state.config.gameMode !== 'san_da_yi' || state.phase !== 'PLAYING') return false;
@@ -174,8 +177,13 @@ class SharedAttackStrategy extends GreedyStrategy {
       const alt = attackerImitation(state, playerIdx, pick, S18_MARGIN);
       if (!alt) return pick;
       let risky = true; // 判不出满分风险就当有，不改
-      try { risky = this._hasSweepRisk(state, this._buildCtx(state, playerIdx)); } catch (e) { /* 保持不改 */ }
-      return risky ? pick : alt;
+      let ctx = null;
+      try { ctx = this._buildCtx(state, playerIdx); risky = this._hasSweepRisk(state, ctx); } catch (e) { /* 保持不改 */ }
+      if (risky) return pick;
+      // S27（strategy-greedy.js）：庄家示缺、估着没分、没有队友示缺的门不许主动攻——真人闲家模型也不把领出改成这种门。
+      if (FEAT_S27_S18 && ctx && alt !== pick && !this._isBannedVoidLead(state, playerIdx, pick, ctx)
+          && this._isBannedVoidLead(state, playerIdx, alt, ctx)) return pick;
+      return alt;
     } finally {
       this.humanDealerMode = prev;
     }
