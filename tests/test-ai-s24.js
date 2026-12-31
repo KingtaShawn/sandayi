@@ -27,7 +27,8 @@ const config = createConfig({ gameMode: 'san_da_yi', throwPenalty: 'penalty_smal
 const text = (cards) => cards.map((c) => (c.isJoker ? c.rank : c.suit + c.rank)).join('');
 const ids = (cards) => Array.from(cards, (c) => c.id).sort(); // Array.from：浏览器逻辑包在另一个 vm 里，数组原型不同
 const sorted = (list) => list.slice().sort();
-const OFF = { AI_S24: '0' };
+// S28（末墩储备只认真顶主）开着时，这一手贪心自己就改成 ♦2：看「关 S24 照原样」要同时关 S28（同 S26 一节对旧回归的处理）
+const OFF = { AI_S24: '0', AI_S28: '0' };
 
 /** 真实录像里存下来的局面（tests/fixtures/certain-loss.json 的一条记录）→ 牌局状态；current 是本墩已出的牌 */
 function replay(record) {
@@ -75,6 +76,8 @@ test('S24 残局必输时再搜一遍：庄家领 ♥J，三毛玉喂 ♠5 在�
   assert.ok(on._useWinObjective(ctx, st.players[seat].hand.length, on._remainingPoints(st, ctx)), '合同未定，按胜负算');
   const base = new (loadShared(OFF))('normal').decidePlay(st, seat);
   assert.equal(text(base), 'S5', 'AI_S24=0 时照原来喂 ♠5');
+  // 只关 S24：S28 的末墩储备不再把 ♦2 当末墩赢牌（它上面只剩没出过的大王，八成在庄家手里），贪心照样将吃
+  assert.equal(text(new (loadShared({ AI_S24: '0' }))('normal').decidePlay(structuredClone(st), seat)), 'D2', '只关 S24、S28 开着也是 ♦2');
   const pick = on.decidePlay(st, seat);
   assert.equal(text(pick), 'D2', 'S24 改成 ♦2');
   assert.equal(validatePlay(st, seat, pick).ok, true);

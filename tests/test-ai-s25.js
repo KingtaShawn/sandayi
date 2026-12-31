@@ -27,7 +27,8 @@ const text = (cards) => cards.map((c) => (c.isJoker ? c.rank : c.suit + c.rank))
 const ids = (cards) => Array.from(cards, (c) => c.id).sort(); // Array.from：浏览器逻辑包在另一个 vm 里，数组原型不同
 const sorted = (list) => list.slice().sort();
 const same = (a, b) => JSON.stringify(sorted(a)) === JSON.stringify(sorted(b));
-const OFF = { AI_S25: '0' }, NO_PAIR = { AI_S25_PAIR: '0' };
+// S28（末墩储备）开着时华哥 12-24 那一墩它自己也会把大王留住：看「关 S25 照原样」要同时关 S28（同 S26 一节对旧回归的处理）
+const OFF = { AI_S25: '0', AI_S28: '0' }, NO_PAIR = { AI_S25_PAIR: '0' };
 
 /** 真实录像里存下来的局面（tests/fixtures/last-play.json 的一条记录）→ 牌局状态；current 是本墩已出的牌 */
 function replay(record) {
@@ -82,6 +83,7 @@ test('S25 末家几张牌都能赢时出最小的那张：庄家领 ♣2、0 分
   assert.ok(on._maxStrength(d2, ti) < on._maxStrength(big, ti), '♦2 牌力更小');
   assert.equal(pointsOf(d2, st.config), pointsOf(big, st.config), '两张都不带分');
   assert.equal(text(new (loadShared(OFF))('normal').decidePlay(st, seat)), 'BJ', 'AI_S25=0 时照录像出大王');
+  assert.equal(text(new (loadShared({ AI_S25: '0' }))('normal').decidePlay(structuredClone(st), seat)), 'D2', '只关 S25：S28 的末墩储备也不肯为 0 分墩把大王出去，照样 ♦2');
   const pick = on.decidePlay(st, seat);
   assert.equal(text(pick), 'D2', 'S25 改出 ♦2');
   assert.equal(validatePlay(st, seat, pick).ok, true);
@@ -181,11 +183,13 @@ test('S25 规则本体：同样能赢、牌面分相同才换；本家赢不了�
 
 test('S25 不插手残局精确搜索定下的出牌（S24 的局面：三毛玉 ♠5 → ♦2 是残局复核改的）', () => {
   const record = require('./fixtures/certain-loss.json')[0], st = replay(record), seat = record.turn;
-  const ai = new SharedAttackStrategy();
+  // S28 开着时贪心自己就选 ♦2（末墩储备只认真顶主，♦2 上面只剩没出过的大王），残局复核不用改；关掉 S28 看 S24 改过之后 S25 不过手
+  const ai = new (loadShared({ AI_S28: '0' }))('normal');
   let calls = 0;
   ai._cheapestWinner = function () { calls++; return SharedAttackStrategy.prototype._cheapestWinner.apply(this, arguments); };
   assert.equal(text(ai.decidePlay(st, seat)), 'D2');
   assert.equal(calls, 0, '残局精确搜索改过的出牌，S25 不再过手');
+  assert.equal(text(new SharedAttackStrategy().decidePlay(structuredClone(st), seat)), 'D2', '缺省（S28 也开）：这一手也是 ♦2');
 });
 
 test('S25 只用公开信息：别人的手牌、底牌读不到时，判断和出牌都不变', () => {

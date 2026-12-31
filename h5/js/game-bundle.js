@@ -5386,6 +5386,28 @@ const S27_BOTTOM_FEW = envNumber('AI_S27_BOTTOM_FEW', 0.8);
 const S27_BOTTOM_MANY = envNumber('AI_S27_BOTTOM_MANY', 0.5);
 const S27_PEN = envNumber('AI_S27_PEN', 14);
 const S27_MIN_HAND = envNumber('AI_S27_MIN_HAND', 8); // 收局例外：领出者手牌 ≤ 这个数时整条规则不生效（见文件头 S27）
+// S28（2026-12-30 用户提出：「AI闲家要想办法去扣庄家的底，在特定的时候需要保留主牌的实力，或者能甩的副牌的带对子的牌型，
+// 最后一手很关键，这只需要考虑我是庄家的情况」）：末墩赢家收底牌分（×1），录像里底牌平均 30 分、37% 的局底牌直接决定胜负，
+// AI 闲家整局重放只扣到约 25%。两处改动都只认「末墩赢牌」：其上未见更大主牌的真顶主（S28_HI=0；其上只剩 1 张未见更大的时，
+// 那张更大的 76–85% 在庄家手里，不算）、庄家压不住的整对、能甩的带对副牌牌型（_s28ThrowShapes：整门一起甩合法、含对子、庄家将吃不了）。
+//   · 末墩储备（_lastTrickReserve）：窗口从手里还需 ≤5 次领出放宽到 ≤ S28_TRICKS 次，接近度 = (窗口 + 1 − 剩几次) / 窗口；
+//     提前动了牌型里的牌也算动了末墩赢牌。罚 = max(0, 期望底分 − 本墩分) × 接近度，卡点否决（deny）和破满分（sweep）时豁免。
+//   · 输墩不垫（_keepWinnerOnLoss，收尾处的一条规则，不限窗口）：这一墩归庄家、本家赢不了、还不是末墩时，原选择垫了末墩赢牌，
+//     就换成不垫的合法跟法里贪心分最高的一手，多送的分不超过 S28_MAX_PTS；满分风险时不多送分，多送的分会让庄家跨过合同线时不换。
+// 605 局真人当庄整局重放（叠在 S27 上，对只开 S27）：闲家胜 244 对 237、庄家场均 99.6 对 100.3（−0.69 ± 0.76）、成庄 361 对 368、
+// 庄家拿末墩 453 对 455；定点评估（改 152 手）照录像续打 −3.3 ± 1.6、代打 −0.8 ± 1.4。不涨胜率（噪声内），扣底只多 2 局：
+// 完美信息下丢底的 460 局里 93 局最后 8 张仍能扣，按公开信息采样的原型 32 局只扣回 1 局——闲家不知道哪张主才是真正的主大。
+// 只在真人独自坐庄时启用（strategy-shared.js 的 canShareHands；AI_S28_ALL=1 全 AI 对局也开）。
+// AI_S28=0 关；AI_S28_TRICKS 调窗口；AI_S28_SHAPE=0 关牌型；AI_S28_KEEP=0 关输墩不垫；AI_S28_MAX_PTS 调多送分的上限；AI_S28_HI 调主牌的档
+// （AI_S28_RES_HI=0 时储备里的主牌仍按原来的 ≤1）。
+const FEAT_S28 = envFlag('AI_S28') !== '0';
+const S28_TRICKS = envNumber('AI_S28_TRICKS', 9);
+const S28_SHAPE = envFlag('AI_S28_SHAPE') !== '0';
+const S28_KEEP = envFlag('AI_S28_KEEP') !== '0';
+const S28_MAX_PTS = envNumber('AI_S28_MAX_PTS', 10);
+const S28_HI = envNumber('AI_S28_HI', 0);
+const S28_RES_HI = envFlag('AI_S28_RES_HI') !== '0'; // 末墩储备里主牌的档也按 S28_HI 算（对照用：=0 则储备仍按原来的 ≤1）
+const S28_ALL = envFlag('AI_S28_ALL') === '1';
 
 /** S22：手里的对子整组、余下的散单各一组，同一张牌只算一次（handUnits 把对子和拆开的单张都列出，会重复计） */
 function leadUnits(hand) {
@@ -5878,6 +5900,7 @@ class GreedyStrategy {
       if (isLead && this._s27Applies(state, playerIdx) && S27_FINALIZE && !exactSolved) {
         pick = this._avoidDryVoidLead(state, playerIdx, ctx, candidates, pick);
       }
+      if (!isLead && !exactSolved) pick = this._keepWinnerOnLoss(state, playerIdx, ctx, candidates, pick); // S28：输墩不垫末墩赢牌
     }
     // 铁律：二次校验；失败回退首个候选
     const check = validatePlay(view, playerIdx, pick);
@@ -7342,16 +7365,20 @@ class GreedyStrategy {
    * 按自己单/对结构估计剩余出牌次数；副对还须保有接手入口。
    * 罚 = max(0, 期望底分 - 本墩分) × 接近度；领出时也计入候选自带分。
    * 底分先验受未知底牌容量、各门范围和剩余分约束；末墩本身不省牌。
+   * S28：生效窗口放宽到 S28_TRICKS 次领出，主牌只认真顶主（S28_HI），能甩的带对副牌牌型也算末墩赢牌（_s28On）。
    */
   _lastTrickReserve(state, playerIdx, cards_, ctx, trickValue) {
     if (!ctx) return 0;
+    const s28 = FEAT_S28 && this._s28On();
+    const win = s28 ? S28_TRICKS : 5;
     const ti = state.trumpInfo;
     const hand = state.players[playerIdx].hand;
     const tricksLeft = FEAT_ENTRY_PLAN ? handTempo(hand) : hand.length / cards_.length;
-    if (tricksLeft > 5 || tricksLeft <= 1) return 0;
+    if (tricksLeft > win || tricksLeft <= 1) return 0;
     const { di } = ctx;
+    const topN = s28 && S28_RES_HI ? S28_HI : 1;
     let hitsReserve = cards_.some((c) => domainOf(c, ti) === 'TRUMP'
-      && this._unseenHigher(di, 'TRUMP', strengthInDomain(c, ti)) <= 1);
+      && this._unseenHigher(di, 'TRUMP', strengthInDomain(c, ti)) <= topN);
     if (FEAT_POINT_PLAN && ctx.knowledge) {
       const combo = parseCombo(cards_, ti, state.config);
       if (combo.type === 'pair') {
@@ -7359,6 +7386,8 @@ class GreedyStrategy {
           ? this._unseenHigherPairs(di, 'TRUMP', combo.units[0].strength) === 0
           : hand.length >= 2 * combo.n && !this._dealerCanBeat(combo, ctx);
       }
+      // S28：动了能甩的带对副牌牌型里的牌
+      if (!hitsReserve && s28 && S28_SHAPE && cards_.some((c) => this._s28ThrowShapes(state, playerIdx, ctx).has(c.suit))) hitsReserve = true;
     }
     if (!hitsReserve) return 0;
     if (FEAT_ENTRY_PLAN && ctx.knowledge) {
@@ -7370,7 +7399,104 @@ class GreedyStrategy {
       ? (FEAT_BOTTOM_BELIEF ? ctx.knowledge.bottom.points.expected
         : Math.min(BOTTOM_POINTS_EXP, [...ctx.knowledge.domains.values()].reduce((n, d) => n + d.unseenPoints, 0)))
       : BOTTOM_POINTS_EXP;
-    return Math.max(0, bottomExp - trickValue) * (6 - tricksLeft) / 5;
+    const ramp = s28 ? Math.max(0, Math.min(1, (win + 1 - tricksLeft) / win)) : (6 - tricksLeft) / 5;
+    return Math.max(0, bottomExp - trickValue) * ramp;
+  }
+
+  /** S28 在这一手是否参与：基类只看 AI_S28_ALL；线上闲家（strategy-shared.js）另在真人独自坐庄时开 */
+  _s28On() {
+    return S28_ALL || !!this.s28Mode;
+  }
+
+  /**
+   * S28：手里「能甩的带对副牌牌型」所在的门——这一门整门一起甩合法（公开视图上同门没人压得住）、含对子、庄家将吃不了。
+   * 每次决策只算一次（缓存在 ctx 上）。只用自己手牌和公开持牌范围，不读庄家手牌和底牌。
+   * @returns {Set<string>}
+   */
+  _s28ThrowShapes(state, playerIdx, ctx) {
+    if (ctx.s28Shapes) return ctx.s28Shapes;
+    const shapes = new Set();
+    ctx.s28Shapes = shapes;
+    try {
+      const k = ctx.knowledge;
+      if (!k || !k.consistent || !FEAT_PUBLIC_THROW || ctx.sdy.isDealer) return shapes;
+      const ti = state.trumpInfo, cfg = state.config, hand = state.players[playerIdx].hand;
+      // 只带公开视图要的四个字段：整份状态拷贝会把底牌属性读一遍
+      const view = publicPlayView({ config: state.config, trumpInfo: ti, currentTrick: null, players: state.players },
+        playerIdx, this._r5UnseenCards(state, playerIdx), k);
+      for (const suit of ['S', 'H', 'C', 'D']) {
+        if (suit === ti.trumpSuit) continue;
+        const mine = hand.filter((c) => !c.isJoker && c.suit === suit);
+        // 整手就是这一门时甩出去就是末墩，不必保护；没有对子的散牌不算
+        if (mine.length < 3 || mine.length >= hand.length) continue;
+        if (new Set(mine.map((c) => c.rank)).size === mine.length) continue;
+        if (!validatePlay(view, playerIdx, mine).ok) continue;
+        const combo = parseCombo(mine, ti, cfg);
+        if (combo && combo.type === 'throw' && !this._dealerCanRuff(combo, ctx)) shapes.add(suit);
+      }
+    } catch (e) { /* 甩牌视图不成立时不保护 */ }
+    return shapes;
+  }
+
+  /**
+   * S28：手里的「末墩赢牌」——其上没出过的更大主牌 ≤ S28_HI 张的主牌、庄家压不住的整对、能甩的带对牌型里的牌。返回 id 集合
+   * （缓存在 ctx 上）。只用记牌器、自己手牌和公开持牌范围。
+   */
+  _s28WinnerCards(state, playerIdx, ctx) {
+    if (ctx.s28Winners) return ctx.s28Winners;
+    const ids = new Set();
+    ctx.s28Winners = ids;
+    const k = ctx.knowledge;
+    if (!k || !k.consistent) return ids;
+    const ti = state.trumpInfo, cfg = state.config, hand = state.players[playerIdx].hand;
+    const shapes = S28_SHAPE ? this._s28ThrowShapes(state, playerIdx, ctx) : null;
+    const byKey = new Map();
+    hand.forEach((c) => {
+      const dom = domainOf(c, ti);
+      if (dom === 'TRUMP') {
+        if (this._unseenHigher(ctx.di, 'TRUMP', strengthInDomain(c, ti)) <= S28_HI) ids.add(c.id);
+        return;
+      }
+      if (shapes && shapes.has(c.suit)) { ids.add(c.id); return; }
+      const key = `${c.suit}-${c.rank}`;
+      if (!byKey.has(key)) byKey.set(key, []);
+      byKey.get(key).push(c);
+    });
+    byKey.forEach((list) => {
+      if (list.length < 2) return;
+      const combo = parseCombo(list.slice(0, 2), ti, cfg);
+      if (combo && combo.type === 'pair' && !this._dealerCanBeat(combo, ctx)) list.slice(0, 2).forEach((c) => ids.add(c.id));
+    });
+    return ids;
+  }
+
+  /**
+   * S28 输墩不垫末墩赢牌（收尾处的一条规则，接在 S26 后面）：这一墩归庄家、本家任何一手都赢不了、还不是末墩时，
+   * 原选择垫掉了 _s28WinnerCards 里的牌，就改成不垫这些牌的合法跟法里贪心分最高的一手，多送的分不超过 S28_MAX_PTS。
+   * 庄家有满分风险时不多送分；这一墩的分会让庄家跨过合同线（卡点）时，换的那一手不许比原选择多送分。
+   * 用户 2026-12-24 说明过同一原则：「走到最后一手的时候…保留实力扣底是更划算的，前一手给庄家丢一些分更合理」。
+   * 返回改出的牌；不改变时返回原选择。
+   */
+  _keepWinnerOnLoss(state, playerIdx, ctx, candidates, pick) {
+    if (!FEAT_S28 || !S28_KEEP || !this._s28On()) return pick;
+    const ti = state.trumpInfo, cfg = state.config, trick = state.currentTrick;
+    if (!trick || !trick.plays.length || !ctx.knowledge || !ctx.knowledge.consistent) return pick;
+    if (state.players[playerIdx].hand.length <= trick.leadCombo.n) return pick; // 末墩本身
+    if (this._currentWinnerTeam(state, trick, ti, cfg) !== 0) return pick;
+    if (candidates.some((cs) => this._wouldWin(state, trick, playerIdx, cs, parseCombo(cs, ti, cfg)))) return pick;
+    const winners = this._s28WinnerCards(state, playerIdx, ctx);
+    if (!winners.size || !pick.some((c) => winners.has(c.id))) return pick;
+    const pickPts = pointsOf(pick, cfg), trickPts = trick.plays.reduce((n, p) => n + pointsOf(p.cards, cfg), 0);
+    const { sdy } = ctx;
+    const sweep = (sdy.need <= 0 && sdy.dealerPts >= 180) || sdy.trumpWatch;
+    const keep = candidates.filter((cs) => {
+      const pts = pointsOf(cs, cfg);
+      if (cs.some((c) => winners.has(c.id)) || pts > pickPts + (sweep ? 0 : S28_MAX_PTS)) return false;
+      if (sdy.need > 0 && pts > pickPts && trickPts + pts >= sdy.need) return false; // 多送的分正好送庄家成庄
+      return true;
+    });
+    if (!keep.length) return pick;
+    return keep.reduce((best, cs) => this._scoreFollow(state, playerIdx, cs, ctx) > this._scoreFollow(state, playerIdx, best, ctx) + 1e-9 ? cs : best);
   }
 
   /**
@@ -8966,6 +9092,9 @@ class SharedAttackStrategy extends GreedyStrategy {
     const humanDealer = canShareHands(state, playerIdx), aiDealerTeam = !humanDealer && isAiDealerTeam(state, playerIdx);
     const prev = this.humanDealerMode;
     this.humanDealerMode = (FEAT_S16 && humanDealer) || (FEAT_S16_ALL && aiDealerTeam);
+    // S28（strategy-greedy.js 的末墩储备）：只在真人独自坐庄时参与（「这只需要考虑我是庄家的情况」）
+    const prevS28 = this.s28Mode;
+    this.s28Mode = humanDealer;
     try {
       const pick = super.decidePlay(state, playerIdx, rng);
       // S22：让牌权给强牌队友的领出（strategy-greedy.js 记在 this.s22HandoffLead 上，只对这一次决策有效）
@@ -8998,6 +9127,7 @@ class SharedAttackStrategy extends GreedyStrategy {
       return alt;
     } finally {
       this.humanDealerMode = prev;
+      this.s28Mode = prevS28;
     }
   }
 

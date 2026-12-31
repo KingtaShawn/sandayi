@@ -154,6 +154,9 @@ class SharedAttackStrategy extends GreedyStrategy {
     const humanDealer = canShareHands(state, playerIdx), aiDealerTeam = !humanDealer && isAiDealerTeam(state, playerIdx);
     const prev = this.humanDealerMode;
     this.humanDealerMode = (FEAT_S16 && humanDealer) || (FEAT_S16_ALL && aiDealerTeam);
+    // S28（strategy-greedy.js 的末墩储备）：只在真人独自坐庄时参与（「这只需要考虑我是庄家的情况」）
+    const prevS28 = this.s28Mode;
+    this.s28Mode = humanDealer;
     try {
       const pick = super.decidePlay(state, playerIdx, rng);
       // S22：让牌权给强牌队友的领出（strategy-greedy.js 记在 this.s22HandoffLead 上，只对这一次决策有效）
@@ -186,6 +189,7 @@ class SharedAttackStrategy extends GreedyStrategy {
       return alt;
     } finally {
       this.humanDealerMode = prev;
+      this.s28Mode = prevS28;
     }
   }
 
