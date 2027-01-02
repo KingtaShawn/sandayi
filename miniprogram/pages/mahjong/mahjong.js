@@ -3,10 +3,9 @@ const E = require("../../mahjong/engine");
 const storage = require("../../storage/adapter");
 const KEY = "mahjong:table:v1";
 const NUMERALS = "一二三四五六七八九", HONORS = "东南西北中发";
-// 马老五（上家）慢而稳（对家）长毛头（下家）从左到右排一行
-const SEAT_ORDER = [3, 2, 1];
+// 四方入座：我在下、下家（杀血佬）在右、对家（慢而稳）在上、上家（马老五）在左
 const THINK = { draw: 500, discard: 900, claim: 500 };
-const RULES = "休闲麻将：136 张牌、无花牌，4 人（你 + 长毛头、慢而稳、马老五）。\n摸牌后可以自摸、杠或打出一张；别人打出的牌可以胡、杠、碰，下家还可以吃；优先级 胡 > 杠 > 碰 > 吃。\n胡牌 = 4 组面子（顺子 / 刻子 / 杠）+ 1 对将，或者七对、十三幺。\n番型：平胡 1、碰碰胡 2、七对 3、混一色 3、清一色 6、十三幺 6、字一色 6；自摸 +1、门清 +1、每杠 +1，封顶 8 番。\n算分：分值 = 番数 × 10。点炮由放炮者付两份；自摸三家各付一份。\n庄家胡牌或流局连庄，否则下家坐庄。累计分保存在本机，重新开桌清零。";
+const RULES = "休闲麻将：136 张牌、无花牌，4 人（你 + 杀血佬、慢而稳、马老五）。\n摸牌后可以自摸、杠或打出一张；别人打出的牌可以胡、杠、碰，下家还可以吃；优先级 胡 > 杠 > 碰 > 吃。\n胡牌 = 4 组面子（顺子 / 刻子 / 杠）+ 1 对将，或者七对、十三幺。\n番型：平胡 1、碰碰胡 2、七对 3、混一色 3、清一色 6、十三幺 6、字一色 6；自摸 +1、门清 +1、每杠 +1，封顶 8 番。\n算分：分值 = 番数 × 10。点炮由放炮者付两份；自摸三家各付一份。\n庄家胡牌或流局连庄，否则下家坐庄。累计分保存在本机，重新开桌清零。";
 function tileView(t, extra) {
   const cls = t < 27 ? "t-" + ["wan", "tiao", "tong"][E.suit(t)] : t === 33 ? "t-bai" : "t-honor t-h" + t;
   return { t, label: E.label(t), num: t < 27 ? NUMERALS[E.rank(t) - 1] : t === 33 ? "" : HONORS[t - 27], unit: t < 27 ? "万条筒"[E.suit(t)] : "", cls: cls + (extra ? " " + extra : "") };
@@ -18,8 +17,8 @@ function meldView(m) {
 
 Page({
   data: {
-    seats: [], pools: [[], [], [], []], melds: [], hand: [], chooser: null,
-    round: "", wall: "", status: "", error: "", log: [], winner: null,
+    me: null, left: null, top: null, right: null, pools: [[], [], [], []], dense: [false, false, false, false], melds: [], hand: [], chooser: null,
+    round: "", wall: "", status: "", error: "", log: [], corner: { title: "小提示", body: "点牌抬起，再点「打出」或再点一次这张牌" }, handStyle: "--hand-w:7.2vh",
     btn: { myTurn: false, discardHidden: true, discardDisabled: true, zimoHidden: true, zimoDisabled: true, kongHidden: true, kongDisabled: true, huHidden: true, huDisabled: true, pongHidden: true, pongDisabled: true, chiHidden: true, chiDisabled: true, passHidden: true, nextHidden: true, nextDisabled: true },
   },
   back() { wx.navigateBack(); },
@@ -28,6 +27,11 @@ Page({
     this.visible = true;
     this.selected = null; this.shown = []; this.chooser = null; this.settledHand = 0;
     this.restore();
+    // 手牌每张 ≤ 视口宽的 3.9%（14 张不超过 55%），窄而宽的屏幕上不至于压到操作按钮
+    try {
+      const win = wx.getWindowInfo ? wx.getWindowInfo() : null;
+      if (win && win.windowWidth && win.windowHeight) this.setData({ handStyle: "--hand-w:" + Math.min(7.2, (3.9 * win.windowWidth) / win.windowHeight).toFixed(2) + "vh" });
+    } catch (e) { /* 拿不到窗口信息就用默认 7.2vh */ }
     this.render();
   },
   onShow() {
@@ -64,31 +68,35 @@ Page({
   },
   render() {
     const s = this.s, l = E.legal(s, 0), myTurn = s.phase === "discard" && s.turn === 0, claiming = s.phase === "claim" && s.candidates.includes(0), over = s.phase === "over";
-    const seats = SEAT_ORDER.map((i) => {
-      const p = s.players[i], active = (s.phase === "discard" || s.phase === "draw") && s.turn === i, won = over && s.result && s.result.winner === i;
+    // 名牌 + 牌背 + 副露；上/下家的牌转 90° 竖着摆
+    const seatView = (i) => {
+      const p = s.players[i], active = (s.phase === "discard" || s.phase === "draw") && s.turn === i, won = over && s.result && s.result.winner === i, side = i === 1 || i === 3;
       return {
-        i, name: p.name, avatar: p.name[0], wind: E.windLabel(s, i), dealer: s.dealer === i, score: (p.score > 0 ? "+" : "") + p.score, handCount: p.hand.length, active, won,
+        i, name: p.name, avatar: i === 0 ? "你" : p.name[0], wind: E.windLabel(s, i), dealer: s.dealer === i, score: (p.score > 0 ? "+" : "") + p.score, handCount: p.hand.length, active, won, vertical: side,
         action: won ? "胡了" : active ? (s.phase === "draw" ? "摸牌" : "思考中…") : this.lastAction(i),
-        melds: p.melds.map(meldView), backs: over && s.hand ? p.hand.slice().sort((a, b) => a - b).map((t) => tileView(t, "mini reveal")) : null, backCount: p.hand.length,
+        melds: p.melds.map((m) => Object.assign(meldView(m), { rotated: side })),
+        backs: over && s.hand ? p.hand.slice().sort((a, b) => a - b).map((t) => tileView(t, "mini reveal")) : null, backCount: p.hand.length,
       };
-    });
+    };
     const pools = s.players.map((p, i) => p.discards.map((t, k) => tileView(t, "pool" + (s.lastDiscard && s.lastDiscard.seat === i && k === p.discards.length - 1 && !over ? " last" : ""))));
+    const dense = s.players.map((p, i) => i !== 1 && i !== 3 && p.discards.length > 21); // 牌河超过 21 张改 9 张一排
+    const r = s.result, signed = (v) => (v > 0 ? "+" : "") + v;
+    const corner = !over || !r ? { title: "小提示", body: "点牌抬起，再点「打出」或再点一次这张牌" } : { title: "本局结果", body: r.type === "liuju" ? "流局 · 庄家连庄" : s.players[r.winner].name + (r.type === "zimo" ? " 自摸 " : " 胡了 ") + r.items.join("·") + " " + r.fan + " 番\n" + s.players.map((p, i) => p.name + " " + signed(r.pays[i])).join("　") };
     // 手牌：摸的那张分开摆在最右
     const hand = s.players[0].hand.slice().sort((a, b) => a - b);
     let drawn = null;
     if (s.drawn !== null && s.phase === "discard" && s.turn === 0 && hand.includes(s.drawn)) { hand.splice(hand.indexOf(s.drawn), 1); drawn = s.drawn; hand.push(drawn); }
     this.shown = hand;
-    const r = s.result, showWinner = over && r && r.winner >= 0;
     this.setData({
-      seats, pools,
+      me: seatView(0), left: seatView(3), top: seatView(2), right: seatView(1), pools, dense,
       melds: s.players[0].melds.map(meldView),
       hand: hand.map((t, k) => tileView(t, (myTurn ? "" : "idle") + (this.selected === k ? " selected" : "") + (drawn !== null && k === hand.length - 1 ? " drawn" : ""))),
       chooser: this.chooser ? { kind: this.chooser.kind, options: this.chooser.options.map((o) => ({ tiles: (this.chooser.kind === "kong" ? [o, o, o, o] : o).map((t) => tileView(t, "mini")), text: (this.chooser.kind === "kong" ? [o] : o).map(E.label).join("") })) } : null,
       round: s.dealer < 0 ? "尚未开局" : "第 " + s.hand + " 局 · " + s.players[s.dealer].name + " 坐庄 · 你是" + E.windLabel(s, 0) + "风",
       wall: "余牌 " + E.wallLeft(s),
       status: this.statusText(),
-      log: s.log.slice(-10),
-      winner: showWinner ? { title: s.players[r.winner].name + " 的胡牌", melds: r.melds.map(meldView), groups: r.groups.map((g) => g.map((t) => tileView(t, "mini" + (t === r.winTile ? " win" : "")))) } : null,
+      log: s.log.slice(-3).reverse(), // 最新在上
+      corner,
       btn: {
         myTurn,
         discardHidden: claiming || over, discardDisabled: !myTurn || this.selected === null,

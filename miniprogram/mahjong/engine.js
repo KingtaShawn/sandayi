@@ -1,7 +1,7 @@
 "use strict";
 // Shared casual Chinese mahjong engine. Tiles are type indices; bots receive only public information.
 (function (root) {
-  const NAMES = ["你", "长毛头", "慢而稳", "马老五"];
+  const NAMES = ["你", "杀血佬", "慢而稳", "马老五"];
   const STYLES = ["human", "aggressive", "defensive", "balanced"];
   const WINDS = ["东", "南", "西", "北"];
   const NUMERALS = ["一", "二", "三", "四", "五", "六", "七", "八", "九"];

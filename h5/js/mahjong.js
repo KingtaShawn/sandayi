@@ -3,10 +3,9 @@
 window.createMahjongUI = function ({ navigate, storage }) {
   const E = window.Mahjong, $ = (id) => document.getElementById("mahjong-" + id);
   const KEY = "mahjong:table:v1", NUMERALS = "一二三四五六七八九", HONORS = "东南西北中发";
-  // 马老五（上家）慢而稳（对家）长毛头（下家）从左到右排一行
-  const SEAT_ORDER = [3, 2, 1];
+  // 四方入座：我在下、下家（杀血佬）在右、对家（慢而稳）在上、上家（马老五）在左
   const THINK = { draw: 500, discard: 900, claim: 500 };
-  const RULES = "休闲麻将：136 张牌、无花牌，4 人（你 + 长毛头、慢而稳、马老五）。\n摸牌后可以自摸、杠或打出一张；别人打出的牌可以胡、杠、碰，下家还可以吃；优先级 胡 > 杠 > 碰 > 吃。\n胡牌 = 4 组面子（顺子 / 刻子 / 杠）+ 1 对将，或者七对、十三幺。\n番型：平胡 1、碰碰胡 2、七对 3、混一色 3、清一色 6、十三幺 6、字一色 6；自摸 +1、门清 +1、每杠 +1，封顶 8 番。\n算分：分值 = 番数 × 10。点炮由放炮者付两份；自摸三家各付一份。\n庄家胡牌或流局连庄，否则下家坐庄。累计分保存在本机，重新开桌清零。";
+  const RULES = "休闲麻将：136 张牌、无花牌，4 人（你 + 杀血佬、慢而稳、马老五）。\n摸牌后可以自摸、杠或打出一张；别人打出的牌可以胡、杠、碰，下家还可以吃；优先级 胡 > 杠 > 碰 > 吃。\n胡牌 = 4 组面子（顺子 / 刻子 / 杠）+ 1 对将，或者七对、十三幺。\n番型：平胡 1、碰碰胡 2、七对 3、混一色 3、清一色 6、十三幺 6、字一色 6；自摸 +1、门清 +1、每杠 +1，封顶 8 番。\n算分：分值 = 番数 × 10。点炮由放炮者付两份；自摸三家各付一份。\n庄家胡牌或流局连庄，否则下家坐庄。累计分保存在本机，重新开桌清零。";
   let s = E.create(), timer = null, visible = false, selected = null, shown = [], chooser = null, dialogAction = null, dialogFocus = null, settledHand = 0;
 
   function el(tag, cls) { const d = document.createElement(tag); if (cls) d.className = cls; return d; }
@@ -26,11 +25,14 @@ window.createMahjongUI = function ({ navigate, storage }) {
     }
     return d;
   }
-  function meldEl(m) {
+  function meldEl(m, rotated) {
     const box = el("div", "mj-meld");
-    box.setAttribute("aria-label", ({ chi: "吃", pong: "碰", kong: "杠" })[m.kind] + " " + m.tiles.map(E.label).join(""));
+    box.setAttribute("aria-label", meldLabel(m) + " " + m.tiles.map(E.label).join(""));
     m.tiles.forEach((t) => box.append(tileEl(t, "mini" + (m.taken !== null && m.taken !== undefined && t === m.taken ? " taken" : ""))));
-    return box;
+    if (rotated) return box;
+    const wrap = el("div", "mj-meld-box");
+    wrap.append(box, Object.assign(el("span", "mj-meld-kind"), { textContent: meldLabel(m) }));
+    return wrap;
   }
   function meldLabel(m) { return ({ chi: "吃", pong: "碰", kong: m.from === null || m.from === undefined ? "暗杠" : "杠" })[m.kind]; }
   function lastAction(i) {
@@ -38,14 +40,10 @@ window.createMahjongUI = function ({ navigate, storage }) {
     for (let k = s.log.length - 1; k >= 0; k--) if (s.log[k].startsWith(prefix)) return s.log[k].slice(prefix.length);
     return "";
   }
-  function seatEl(i) {
-    const p = s.players[i], node = el("div", "mj-seat");
-    node.id = "mahjong-seat-" + i;
-    const active = (s.phase === "discard" || s.phase === "draw") && s.turn === i;
-    const won = s.phase === "over" && s.result && s.result.winner === i;
-    node.classList.toggle("active", active);
-    node.classList.toggle("winner", won);
-    const avatar = el("div", "mj-avatar"); avatar.textContent = p.name[0];
+  // 名牌：头像、风位、庄、累计分、手牌数、最近动作；轮到时金框、胡牌时红底
+  function plateEl(i, active, won) {
+    const p = s.players[i], plate = el("div", "mj-plate" + (active ? " active" : "") + (won ? " winner" : ""));
+    const avatar = el("div", "mj-avatar"); avatar.textContent = i === 0 ? "你" : p.name[0];
     const info = el("div", "mj-seat-info");
     const name = el("strong", "mj-seat-name");
     const wind = el("span", "mj-wind"); wind.textContent = E.windLabel(s, i); wind.title = "风位";
@@ -55,13 +53,32 @@ window.createMahjongUI = function ({ navigate, storage }) {
     const action = el("span", "mj-seat-action");
     action.textContent = won ? "胡了" : active ? (s.phase === "draw" ? "摸牌" : "思考中…") : lastAction(i);
     info.append(name, sub, action);
-    const melds = el("div", "mj-melds");
-    p.melds.forEach((m) => { const box = el("div", "mj-meld-box"); box.append(meldEl(m), Object.assign(el("span", "mj-meld-kind"), { textContent: meldLabel(m) })); melds.append(box); });
-    const backs = el("div", "mj-backs"); backs.setAttribute("aria-hidden", "true");
-    if (s.phase === "over" && s.hand) p.hand.slice().sort((a, b) => a - b).forEach((t) => backs.append(tileEl(t, "mini reveal")));
-    else for (let k = 0; k < p.hand.length; k++) backs.append(el("span", "mj-back"));
-    node.append(avatar, info, melds, backs);
-    return node;
+    plate.append(avatar, info);
+    return plate;
+  }
+  // 牌背：对家横着排一排，上/下家竖着摞一列；一局结束翻开（侧面转 90°）
+  function backsEl(i) {
+    const p = s.players[i], box = el("div", "mj-backs" + (i === 2 ? "" : " mj-backs--vertical"));
+    box.setAttribute("aria-hidden", "true");
+    if (s.phase === "over" && s.hand) p.hand.slice().sort((a, b) => a - b).forEach((t) => box.append(tileEl(t, "mini reveal")));
+    else for (let k = 0; k < p.hand.length; k++) box.append(el("span", "mj-back"));
+    return box;
+  }
+  function meldsEl(i, rotated) {
+    const box = el("div", "mj-melds" + (rotated ? " mj-melds--rot" : ""));
+    s.players[i].melds.forEach((m) => box.append(meldEl(m, rotated)));
+    return box;
+  }
+  function renderSeat(i) {
+    const node = $("seat-" + i);
+    const active = (s.phase === "discard" || s.phase === "draw") && s.turn === i;
+    const won = s.phase === "over" && s.result && s.result.winner === i;
+    node.replaceChildren();
+    if (i === 0) { node.append(plateEl(i, active, won)); return; }
+    if (i === 2) { node.append(plateEl(i, active, won), meldsEl(i, false), backsEl(i)); return; } // 对家：名牌 · 副露 · 牌背
+    const rack = el("div", "mj-rack"); // 上/下家：牌背贴边竖摞，副露靠内侧
+    rack.append(backsEl(i), meldsEl(i, true));
+    node.append(plateEl(i, active, won), rack);
   }
   function renderHand() {
     const p = s.players[0], myTurn = s.phase === "discard" && s.turn === 0;
@@ -106,25 +123,29 @@ window.createMahjongUI = function ({ navigate, storage }) {
     if (s.turn === 0) return "轮到你打牌" + (E.legal(s, 0).kong.length ? " · 可以杠" : "");
     return s.players[s.turn].name + " 正在思考…";
   }
-  function renderWinner() {
-    const box = $("winner"), r = s.result;
-    $("winner-label").textContent = s.phase === "over" && r && r.winner >= 0 ? s.players[r.winner].name + " 的胡牌" : "牌桌记录";
-    if (s.phase !== "over" || !r || r.winner < 0) { box.replaceChildren(); box.hidden = true; return; }
-    box.hidden = false;
-    const frag = document.createDocumentFragment();
-    r.melds.forEach((m) => frag.append(meldEl(m)));
-    r.groups.forEach((g) => { const group = el("div", "mj-group"); g.forEach((t) => group.append(tileEl(t, "mini" + (t === r.winTile ? " win" : "")))); frag.append(group); });
-    box.replaceChildren(frag);
+  // 右上角：局中放操作提示，一局结束放本局结果文字
+  function renderCorner() {
+    const r = s.result, over = s.phase === "over";
+    if (!over || !r) {
+      $("corner-title").textContent = "小提示";
+      $("corner-body").textContent = "点牌抬起，再点「打出」或再点一次这张牌";
+      return;
+    }
+    const signed = (v) => (v > 0 ? "+" : "") + v;
+    $("corner-title").textContent = "本局结果";
+    $("corner-body").textContent = r.type === "liuju"
+      ? "流局 · 庄家连庄"
+      : s.players[r.winner].name + (r.type === "zimo" ? " 自摸 " : " 胡了 ") + r.items.join("·") + " " + r.fan + " 番\n" + s.players.map((p, i) => p.name + " " + signed(r.pays[i])).join("　");
   }
   function render() {
     const l = E.legal(s, 0), myTurn = s.phase === "discard" && s.turn === 0, claiming = s.phase === "claim" && s.candidates.includes(0), over = s.phase === "over";
-    $("seats").replaceChildren(...SEAT_ORDER.map(seatEl));
+    for (let i = 0; i < 4; i++) renderSeat(i);
     for (let i = 0; i < 4; i++) {
-      const d = s.players[i].discards;
-      $("pool-" + i).replaceChildren(...d.map((t, k) => tileEl(t, "pool" + (s.lastDiscard && s.lastDiscard.seat === i && k === d.length - 1 && !over ? " last" : ""))));
+      const d = s.players[i].discards, pool = $("pool-" + i);
+      pool.classList.toggle("dense", i !== 1 && i !== 3 && d.length > 21); // 牌河超过 21 张改 9 张一排
+      pool.replaceChildren(...d.map((t, k) => tileEl(t, "pool" + (s.lastDiscard && s.lastDiscard.seat === i && k === d.length - 1 && !over ? " last" : ""))));
     }
-    const boxes = s.players[0].melds.map((m) => { const box = el("div", "mj-meld-box"); box.append(meldEl(m), Object.assign(el("span", "mj-meld-kind"), { textContent: meldLabel(m) })); return box; });
-    $("melds").replaceChildren(...boxes);
+    $("melds").replaceChildren(...s.players[0].melds.map((m) => meldEl(m, false)));
     renderHand();
     renderChooser();
     $("discard").hidden = claiming || over;
@@ -140,8 +161,8 @@ window.createMahjongUI = function ({ navigate, storage }) {
     $("round").textContent = s.dealer < 0 ? "尚未开局" : "第 " + s.hand + " 局 · " + s.players[s.dealer].name + " 坐庄 · 你是" + E.windLabel(s, 0) + "风";
     $("wall").textContent = "余牌 " + E.wallLeft(s);
     $("status").textContent = statusText();
-    renderWinner();
-    $("log").replaceChildren(...s.log.slice(-10).map((v) => Object.assign(el("li", ""), { textContent: v })));
+    renderCorner();
+    $("log").replaceChildren(...s.log.slice(-3).reverse().map((v) => Object.assign(el("li", ""), { textContent: v }))); // 最新在上
   }
 
   /* ---------- 推进 ---------- */

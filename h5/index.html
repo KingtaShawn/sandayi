@@ -151,9 +151,12 @@
   <section id="view-mahjong" class="arcade view mahjong" aria-label="中国麻将" hidden>
     <header class="arcade-nav"><button id="mahjong-home" class="arcade-back">← 游戏大厅</button><strong>中国麻将 · 休闲规则</strong><button id="mahjong-rules" class="arcade-link">玩法</button></header>
     <main class="mj-main">
-      <div id="mahjong-seats" class="mj-seats"></div>
+      <!-- 四方入座：对家在上、上家在左、下家在右，我在下方手牌左侧 -->
       <div class="mj-center">
-        <aside class="mj-side"><span class="mj-label">我的副露</span><div id="mahjong-melds" class="mj-melds" aria-label="我的副露"></div><p class="mj-note">点牌抬起，再点「打出」或再点一次这张牌</p></aside>
+        <div class="mj-corner mj-corner--tl"><span class="mj-label">牌桌记录</span><ol id="mahjong-log" class="mj-log"></ol></div>
+        <div id="mahjong-seat-2" class="mj-seat mj-seat--top" aria-label="对家"></div>
+        <div class="mj-corner mj-corner--tr"><span id="mahjong-corner-title" class="mj-label">小提示</span><p id="mahjong-corner-body" class="mj-note">点牌抬起，再点「打出」或再点一次这张牌</p></div>
+        <div id="mahjong-seat-3" class="mj-seat mj-seat--side mj-seat--left" aria-label="上家"></div>
         <div class="mj-pools">
           <div id="mahjong-pool-2" class="mj-pool mj-pool--top" aria-label="对家牌河"></div>
           <div id="mahjong-pool-3" class="mj-pool mj-pool--left" aria-label="上家牌河"></div>
@@ -161,9 +164,11 @@
           <div id="mahjong-pool-1" class="mj-pool mj-pool--right" aria-label="下家牌河"></div>
           <div id="mahjong-pool-0" class="mj-pool mj-pool--bottom" aria-label="我的牌河"></div>
         </div>
-        <aside class="mj-side"><span id="mahjong-winner-label" class="mj-label">牌桌记录</span><div id="mahjong-winner" class="mj-winner" aria-live="polite"></div><ol id="mahjong-log" class="mj-log"></ol></aside>
+        <div id="mahjong-seat-1" class="mj-seat mj-seat--side mj-seat--right" aria-label="下家"></div>
       </div>
       <div class="mj-bottom">
+        <div id="mahjong-seat-0" class="mj-seat mj-seat--me" aria-label="我"></div>
+        <div id="mahjong-melds" class="mj-melds" aria-label="我的副露"></div>
         <div id="mahjong-hand" class="mj-hand" role="group" aria-label="我的手牌"></div>
         <div class="mj-actions">
           <div id="mahjong-chooser" class="mj-chooser" aria-label="选择组合" hidden></div>

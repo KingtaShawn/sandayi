@@ -10,7 +10,7 @@ const total = (g) => g.players.reduce((a, q) => a + q.hand.length + q.discards.l
 
 test("牌墙 136 张、每种 4 张；开局四家 13 张、你先坐庄", () => {
   const g = E.create();
-  assert.deepEqual(g.players.map((q) => q.name), ["你", "长毛头", "慢而稳", "马老五"]);
+  assert.deepEqual(g.players.map((q) => q.name), ["你", "杀血佬", "慢而稳", "马老五"]);
   assert.deepEqual(g.players.map((q) => q.style), ["human", "aggressive", "defensive", "balanced"]);
   E.start(g, seeded(1));
   assert.equal(g.dealer, 0);

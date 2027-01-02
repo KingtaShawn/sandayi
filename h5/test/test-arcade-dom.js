@@ -431,13 +431,19 @@ async function waitMahjong(p) {
   throw new Error('麻将没有轮到玩家');
 }
 
-test('H5 麻将：大厅入口、三家 AI 面板、开局 14 张、点牌打出后 AI 接着走、离开后暂停', async () => {
+test('H5 麻将：大厅入口、四方入座的面板、开局 14 张、点牌打出后 AI 接着走、离开后暂停', async () => {
   const p = boot();
   try {
     p.click('btn-enter-mahjong'); assert.equal(p.$('view-mahjong').hidden, false);
     assert.equal(p.$('mahjong-hand').querySelectorAll('.mj-tile').length, 14, '你坐庄先摸 14 张');
-    assert.deepEqual(Array.from(p.w.document.querySelectorAll('.mj-seat-name'), e => e.textContent.replace(/[东南西北庄]/g, '')), ['马老五', '慢而稳', '长毛头']);
-    assert.equal(p.w.document.querySelectorAll('#mahjong-seat-0').length, 0, '自己不在对面板里');
+    // 四方入座：上家马老五在左、对家慢而稳在上、下家杀血佬在右，我的名牌在手牌旁
+    const seatName = (i) => p.$('mahjong-seat-' + i).querySelector('.mj-seat-name').textContent.replace(/[东南西北庄]/g, '');
+    assert.deepEqual([3, 2, 1, 0].map(seatName), ['马老五', '慢而稳', '杀血佬', '你']);
+    assert.ok(p.$('mahjong-seat-3').classList.contains('mj-seat--left') && p.$('mahjong-seat-2').classList.contains('mj-seat--top') && p.$('mahjong-seat-1').classList.contains('mj-seat--right'), '上家左、对家上、下家右');
+    assert.ok(p.$('mahjong-seat-0').closest('.mj-bottom'), '我的名牌在底部手牌旁');
+    assert.equal(p.$('mahjong-seat-3').querySelectorAll('.mj-back').length, 13, '上家 13 张牌背');
+    assert.equal(p.$('mahjong-seat-1').querySelectorAll('.mj-back').length, 13, '下家 13 张牌背');
+    assert.equal(p.$('mahjong-seat-2').querySelectorAll('.mj-back').length, 13, '对家 13 张牌背');
     assert.match(p.$('mahjong-round').textContent, /第 1 局 · 你 坐庄/);
     assert.equal(p.$('mahjong-zimo').disabled, true);
     assert.equal(p.$('mahjong-discard').disabled, true, '没选牌不能打出');

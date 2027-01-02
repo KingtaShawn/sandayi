@@ -47,15 +47,20 @@ test('小程序：路由、页面 JSON 和模板事件完整，大厅入口指�
   } finally { t.close(); }
 });
 
-test('小程序：你坐庄先摸 14 张，三家 AI 面板按上家/对家/下家排列，点牌打出后 AI 接着走', () => {
+test('小程序：你坐庄先摸 14 张，三家 AI 按上家左/对家上/下家右入座，点牌打出后 AI 接着走', () => {
   const t = mount(), g = t.page;
   try {
     assert.equal(g.data.hand.length, 14);
     assert.ok(g.data.hand.every((tv) => !tv.cls.includes('idle') && tv.label), '轮到玩家时手牌可点');
     assert.equal(g.data.btn.myTurn, true);
-    assert.deepEqual(Array.from(g.data.seats, (s) => s.name), ['马老五', '慢而稳', '长毛头']);
-    assert.deepEqual(Array.from(g.data.seats, (s) => s.wind), ['北', '西', '南']);
-    assert.ok(g.data.seats.every((s) => s.backCount === 13 && s.backs === null));
+    // 四方入座：上家马老五在左、对家慢而稳在上、下家杀血佬在右，我在下方
+    assert.deepEqual([g.data.left.name, g.data.top.name, g.data.right.name], ['马老五', '慢而稳', '杀血佬']);
+    assert.deepEqual([g.data.left.wind, g.data.top.wind, g.data.right.wind], ['北', '西', '南']);
+    assert.deepEqual([g.data.left.vertical, g.data.top.vertical, g.data.right.vertical], [true, false, true], '上/下家的牌背竖摞、副露转 90°');
+    assert.ok([g.data.left, g.data.top, g.data.right].every((s) => s.backCount === 13 && s.backs === null));
+    assert.equal(g.data.me.name, '你');
+    assert.equal(g.data.me.dealer, true);
+    assert.match(fs.readFileSync(path.resolve(__dirname, '../miniprogram/pages/mahjong/mahjong.wxml'), 'utf8'), /seat--left[\s\S]*?data="\{\{\.\.\.left\}\}"[\s\S]*seat--right[\s\S]*?data="\{\{\.\.\.right\}\}"/);
     assert.match(g.data.round, /^第 1 局 · 你 坐庄 · 你是东风$/);
     assert.equal(g.data.wall, '余牌 83');
     assert.equal(g.data.btn.discardDisabled, true, '没选牌不能打出');
