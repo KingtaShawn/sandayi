@@ -207,7 +207,9 @@ test('postflop bluffing can pressure a small bet but avoids expensive or forced 
   const o={hole:[0,18],board:[33,48,11],street:1,dealer:0,seat:1,current:0,minRaise:20,players,canRaise:true};
   assert.equal(E.decide(o,()=>0,32).type,'raise');
   o.current=20;assert.equal(E.decide(o,()=>0,32).type,'raise');
-  o.current=100;assert.equal(E.decide(o,()=>0,32).type,'fold');
+  // A bluff raise covers bets up to half the pot (105 into 210); a bigger bet is left alone.
+  o.current=100;assert.equal(E.decide(o,()=>0,32).type,'raise');
+  o.current=110;assert.equal(E.decide(o,()=>0,32).type,'fold');
   o.current=20;o.players[1].chips=50;assert.equal(E.decide(o,()=>0,32).type,'fold');
   o.canRaise=false;assert.notEqual(E.decide(o,()=>0,32).type,'raise');
 });
@@ -234,6 +236,94 @@ test('genuine flush, open-ended and gutshot draws continue even facing an all-in
   // There is no future card to draw on the river.
   Object.assign(o,{street:3,hole:[c(2,1),c(7,1)],board:[c(14,1),c(11,1),c(13,0),c(4,2),c(9,3)]});
   assert.equal(E.decide(o,()=>0.99,32).type,'fold');
+});
+
+test('made-hand levels tell high card, each pair, two pair and better apart',()=>{
+  const flop=[c(14),c(7,1),c(4,2)];
+  assert.equal(E.made([c(2),c(3)],flop),0);            // ace-high board, nothing
+  assert.equal(E.made([c(4,1),c(2)],flop),1);          // bottom pair
+  assert.equal(E.made([c(7,2),c(2)],flop),2);          // middle pair
+  assert.equal(E.made([c(14,1),c(3)],flop),3);         // top pair, weak kicker
+  assert.equal(E.made([c(14,1),c(13)],flop),4);        // top pair, king kicker
+  assert.equal(E.made([c(8),c(8,1)],flop),1);          // underpair
+  assert.equal(E.made([c(9),c(9,1)],[c(8),c(7,1),c(4,2)]),5); // overpair
+  assert.equal(E.made([c(14,1),c(7,2)],flop),6);       // two pair
+  assert.equal(E.made([c(14,1),c(14,2)],flop),7);      // trips
+  assert.equal(E.made([c(5),c(6)],[c(2,1),c(3,2),c(4,2),c(14,1),c(13,2)]),8); // wheel straight
+  assert.equal(E.made([c(5),c(6,1)],[c(2,1),c(3,1),c(4,1),c(14,1),c(13,2)]),9); // flush
+  assert.equal(E.made([c(14,1),c(14,2)],[c(14),c(7,1),c(4,2),c(7,2)]),10);     // aces full of sevens
+  assert.equal(E.made([c(14,2),c(14,3)],[c(14),c(14,1),c(4,2)]),11);           // quad aces
+});
+
+test('AI opens loose from every position, reraises premiums and never folds jacks up preflop',()=>{
+  const reference=E.create(6);E.start(reference,()=>0.3);
+  const decide=(seat,dealer,hole,current,bet,v=0.99)=>{
+    const o=E.observation(reference,seat);
+    o.dealer=dealer;o.hole=hole;o.current=current;o.players[seat].bet=bet;o.players[seat].chips=2000-bet;
+    return E.decide(o,()=>v,4);
+  };
+  // Under the gun (seat 3 after dealer 0): ace-jack and king-queen open, ten-nine suited and worse do not.
+  assert.equal(decide(3,0,[c(14),c(11)],20,0).type,'raise');
+  assert.equal(decide(3,0,[c(13),c(12)],20,0).type,'raise');
+  assert.equal(decide(3,0,[c(10),c(9)],20,0).type,'fold');
+  // Button: king-eight offsuit opens; seven-two does not.
+  assert.equal(decide(0,0,[c(13),c(8)],20,0).type,'raise');
+  assert.equal(decide(0,0,[c(7),c(2)],20,0).type,'fold');
+  // Small blind raises king-nine; big blind checks ten-nine offsuit for free and raises king-eight.
+  assert.equal(decide(1,0,[c(13),c(9)],20,10).type,'raise');
+  assert.equal(decide(2,0,[c(10),c(9,1)],20,20).type,'call');
+  assert.equal(decide(2,0,[c(13),c(8)],20,20).type,'raise');
+  // Facing an opening raise to 60: ace-king and a pair of fives reraise to 180, suited connectors and
+  // king-queen call, seven-two folds.
+  assert.equal(decide(2,0,[c(14),c(13)],60,20).type,'raise');
+  assert.equal(decide(2,0,[c(14),c(13)],60,20).target,180);
+  assert.equal(decide(2,0,[c(5),c(5,1)],60,20,0.5).target,180);
+  assert.equal(decide(2,0,[c(7,1),c(6,1)],60,20).type,'call');
+  assert.equal(decide(2,0,[c(13),c(12)],60,20).type,'call');
+  assert.equal(decide(2,0,[c(7),c(2)],60,20).type,'fold');
+  // Facing a big raise: queens shove, tens fold.
+  assert.equal(decide(2,0,[c(12),c(12,1)],300,20).target,2000);
+  assert.equal(decide(2,0,[c(10),c(10,1)],300,20).type,'fold');
+  // Facing an all-in: jacks and ace-king call, ace-queen folds, seven-two folds.
+  assert.equal(decide(2,0,[c(11),c(11,1)],2000,20).type,'call');
+  assert.equal(decide(2,0,[c(14),c(13)],2000,20).type,'call');
+  assert.equal(decide(2,0,[c(14),c(12)],2000,20).type,'fold');
+  assert.equal(decide(2,0,[c(7),c(2)],2000,20).type,'fold');
+});
+
+test('postflop bets top pair, raises it on the flop, slows down on the river and folds air to a bet',()=>{
+  // Heads-up pot of 230 (seat 0 may have bet `current`); the hero has already put `own` in this street.
+  const spot=(hole,board,street,current,own=0)=>({
+    hole,board,street,dealer:0,seat:1,current,minRaise:20,canRaise:true,
+    players:Array.from({length:7},(_,i)=>({chips:2000-(i===1?own:0)+(i===0?current:0),bet:i===1?own:i===0?current:0,total:30+(i===1?own:0)+(i===0?current:0),folded:i>1})),
+  });
+  // The equity sampler consumes (5 - board cards + 2 per opponent) draws per trial; every later draw is `fixed`.
+  const play=(o,fixed,trials=96)=>{
+    let x=7,n=0;const draws=trials*(5-o.board.length+2);
+    return E.decide(o,()=>n++<draws?((x=(Math.imul(x,1664525)+1013904223)>>>0)/4294967296):fixed,trials);
+  };
+  const topPair=[c(14),c(13)],secondPair=[c(13),c(12)],air=[c(13),c(11)];
+  const flop=[c(14,1),c(7,2),c(4,3)],river=flop.concat([c(2,2),c(9,0)]),kingFlop=[c(14,1),c(13,2),c(4,3)];
+  // Top pair bets about two thirds of the pot when checked to, on the flop and the river.
+  assert.equal(play(spot(topPair,flop,1,0),0.5).type,'raise');
+  assert.equal(play(spot(topPair,river,3,0),0.5).type,'raise');
+  // Top pair raises the flop bet most of the time but only calls on the river; two pair raises the river.
+  assert.equal(play(spot(topPair,flop,1,20),0.5).type,'raise');
+  assert.equal(play(spot(topPair,river,3,20),0.5).type,'call');
+  assert.equal(play(spot([c(14),c(7)],river,3,20),0.5).type,'raise');
+  // King-high folds to a pot-sized bet and calls a small one.
+  assert.equal(play(spot(air,flop,1,210),0.5).type,'fold');
+  assert.equal(play(spot(air,flop,1,20),0.5).type,'call');
+  // Second pair calls the flop bet; bottom pair, after calling, folds to a raise to 140 while top pair still calls.
+  assert.equal(play(spot(secondPair,kingFlop,1,20),0.5).type,'call');
+  assert.equal(play(spot([c(4),c(12)],kingFlop,1,140,20),0.5).type,'fold');
+  assert.equal(play(spot(topPair,flop,1,140,20),0.5).type,'call');
+  // A flush draw raises the flop bet as a semi-bluff sometimes and otherwise calls.
+  const draw=[c(2,1),c(7,1)],drawBoard=[c(14,1),c(11,1),c(13,0)];
+  assert.equal(play(spot(draw,drawBoard,1,20),0.2).type,'raise');
+  assert.equal(play(spot(draw,drawBoard,1,20),0.9).type,'call');
+  // A gutshot on the turn faces a pot-sized bet: that price is too steep.
+  assert.equal(play(spot([c(14),c(5,1)],[c(2,2),c(3,3),c(13,1),c(9,0)],2,210),0.9).type,'fold');
 });
 
 test('winners exclude an uncalled-bet refund, including multiple side pots',()=>{

@@ -383,15 +383,46 @@
       canRaise: s.rights.includes(i),
     };
   }
+  // Seat styles: looseness widens preflop ranges, aggression scales stabs,
+  // bluff raises and bluff 3-bets. Seat 0 is the human and never asks the bot.
+  const looseness = [0, 4, 0, 0, 5, 0, 4, 0, 0],
+    aggression = [0.38, 0.55, 0.4, 0.33, 0.6, 0.47, 0.38, 0.42, 0.46];
+  // Made-hand level on a board: 0 high card, 1 bottom pair or underpair, 2 middle
+  // pair, 3 top pair weak kicker, 4 top pair good kicker, 5 overpair, then two
+  // pair, trips, straight, flush, full house, quads, straight flush (6–12).
+  function made(hole, board) {
+    const cat = Math.floor(evaluate(hole.concat(board)) / 759375),
+      hr = hole.map(rank),
+      br = [...new Set(board.map(rank))].sort((a, b) => b - a);
+    if (cat !== 1) return cat < 1 ? 0 : cat + 4;
+    const paired = hr.filter((r) => br.includes(r));
+    if (!paired.length) return hr[0] === hr[1] && hr[0] > br[0] ? 5 : 1;
+    if (paired[0] !== br[0]) return paired[0] === br[br.length - 1] ? 1 : 2;
+    return hr.find((r) => r !== br[0]) >= br[1] ? 4 : 3;
+  }
+  // What each level is worth against a first bettor and against a raiser, heads-up.
+  const vsBettor = [0.28, 0.4, 0.5, 0.6, 0.66, 0.74, 0.82, 0.88, 0.9, 0.93, 0.97, 0.99, 0.99],
+    vsRaiser = [0.12, 0.2, 0.3, 0.42, 0.48, 0.58, 0.68, 0.78, 0.82, 0.86, 0.93, 0.98, 0.98];
   function decide(o, rng = Math.random, trials = 160) {
     const p = o.players[o.seat],
-      opponents = o.players.filter((q, i) => i !== o.seat && !q.folded).length;
+      opponents = o.players.filter((q, i) => i !== o.seat && !q.folded).length,
+      stack = p.bet + p.chips,
+      pot = o.players.reduce((v, q) => v + q.total, 0),
+      canRaise =
+        o.canRaise &&
+        stack > o.current &&
+        o.players.some((q, i) => i !== o.seat && !q.folded && q.chips > 0),
+      loose = looseness[o.seat] * 0.5,
+      brave = aggression[o.seat] || 0.38;
     const known = new Set(o.hole.concat(o.board)),
       unknown = Array.from({ length: 52 }, (_, i) => i).filter(
         (c) => !known.has(c),
       );
-    // Opening ranges avoid limping almost every hand at a full table. The
-    // threshold tightens in early position and when facing a raise.
+    // Raises are clamped to the legal range; a short all-in is still a raise.
+    const raiseTo = (target) => ({
+      type: "raise",
+      target: Math.min(stack, Math.max(o.current + o.minRaise, target)),
+    });
     if (o.street === 0) {
       const r = o.hole.map(rank).sort((a, b) => b - a);
       const suited = Math.floor(o.hole[0] / 13) === Math.floor(o.hole[1] / 13);
@@ -399,24 +430,49 @@
       let strength = pair ? 45 + r[0] * 3 : r[0] * 2 + r[1];
       if (!pair && suited) strength += 5;
       if (!pair && r[0] - r[1] <= 2) strength += 3;
-      const pos = (o.seat - o.dealer + o.players.length) % o.players.length;
-      const late = pos === 0 || pos >= o.players.length - 2;
-      const cost = Math.max(0, o.current - p.bet);
-      const unopened = o.current <= 20;
-      // A few opponents play a wider range, without bypassing price or stack limits.
-      const looseness = [0, 4, 0, 0, 5, 0, 4, 0, 0][o.seat] || 0;
-      const threshold = (unopened ? (late ? 43 : 48) : 58 + Math.min(10, Math.max(0, o.current / 20 - 3))) - looseness;
-      const canRaise = o.canRaise && p.bet + p.chips > o.current && o.players.some((q,i)=>i!==o.seat&&!q.folded&&q.chips>0);
-      if (canRaise && strength >= threshold) {
-        const desired = unopened ? (late ? 50 : 60) : Math.round(o.current * 3 / 10) * 10;
-        const target = Math.min(p.bet + p.chips, Math.max(o.current + o.minRaise, desired));
-        return {type: "raise", target};
+      const n = o.players.length,
+        pos = (o.seat - o.dealer + n) % n,
+        late = pos === 0 || pos >= n - 2,
+        early = pos >= 3 && pos <= n - 3;
+      const cost = Math.max(0, o.current - p.bet),
+        price = cost / stack;
+      if (o.current <= 20) {
+        // Open roughly 15% under the gun, 21% from the small blind and 32% on
+        // the button, looser seats wider. Raise or fold, limping only the band
+        // just below the raising range.
+        const open = (n === 2 ? 30 : late || pos === 2 ? 34 : early ? 39 : 37) - loose;
+        // Short stacks shove instead of min-raising or limping.
+        if (canRaise && strength >= open - 3 && stack <= 200) return raiseTo(stack);
+        if (canRaise && strength >= open) return raiseTo(late ? 50 : 60);
+        // The big blind checks for free.
+        if (cost === 0 || (cost <= 20 && strength >= open - 3 && rng() < 0.3 + loose * 0.12))
+          return { type: "call" };
+        return { type: "fold" };
       }
-      // Defend blinds and speculative hands only at a tolerable price.
-      if (cost === 0) return {type: "call"};
-      const callThreshold = (unopened ? (late ? 38 : 42) : 48 + Math.min(12, Math.max(0, o.current / 20 - 3))) - looseness;
-      if (strength < callThreshold || cost > p.chips * (pair && r[0]>=11 ? 0.65 : 0.18)) return {type: "fold"};
-      return {type: "call"};
+      const premium = (pair && r[0] >= 11) || (r[0] === 14 && r[1] === 13),
+        strong = (pair && r[0] >= 5) || (r[0] === 14 && r[1] >= 12) || (suited && r[0] >= 12 && r[1] >= 11),
+        playable = premium || strong || pair || (r[0] - r[1] <= 2 && (suited || r[1] >= 8)) || strength >= 34 - loose;
+      const three = Math.round((o.current * 3) / 10) * 10;
+      // Jacks up and ace-king never fold: reraise until that would commit a
+      // third of the stack, then shove queens up (and half the jacks and
+      // ace-king) or call.
+      if (premium) {
+        if (!canRaise) return { type: "call" };
+        if (three - p.bet > stack * 0.3)
+          return (pair && r[0] >= 12) || rng() < 0.5 ? { type: "raise", target: stack } : { type: "call" };
+        return raiseTo(three);
+      }
+      // A reraise costing more than 12% of the stack only gets called by the premiums above.
+      if (o.current >= 120 && price > 0.12) return { type: "fold" };
+      if (canRaise && o.current < 120) {
+        if (strong && rng() < 0.8) return raiseTo(three);
+        if (price <= 0.06 && rng() < brave * 0.5 && suited && (r[0] === 14 || r[1] >= 10 || r[0] - r[1] <= 2))
+          return raiseTo(three);
+      }
+      // Junk calls up to 7% of the stack, decent hands 12%, pairs sevens up and
+      // ace-jack up 25%.
+      const cap = strong || (pair && r[0] >= 7) || (r[0] === 14 && r[1] >= 11) ? 0.25 : pair || strength >= 40 ? 0.12 : 0.07;
+      return playable && price <= cap ? { type: "call" } : { type: "fold" };
     }
     let equity = 0;
     for (let t = 0; t < trials; t++) {
@@ -435,48 +491,78 @@
       if (wins) equity += 1 / ties;
     }
     equity /= trials;
-    const pot = o.players.reduce((v, q) => v + q.total, 0),
-      cost = o.current - p.bet,
-      odds = cost / (pot + cost || 1),
-      max = p.bet + p.chips;
-    // Six different styles, with more frequent bluffs in position and heads-up.
-    const order = i => (i - o.dealer - 1 + o.players.length) % o.players.length;
+    const cost = Math.max(0, o.current - p.bet),
+      paid = Math.min(cost, p.chips),
+      odds = paid / (pot + paid || 1);
+    // Stabs are most frequent in position and heads-up, and on the river.
+    const order = (i) => (i - o.dealer - 1 + o.players.length) % o.players.length;
     const inPosition = o.players.every((q, i) => i === o.seat || q.folded || order(i) < order(o.seat));
-    const aggression = [0, 0.22, 0.14, 0.10, 0.26, 0.20, 0.15, 0.18, 0.20][o.seat] || 0.14;
-    const cards = o.hole.concat(o.board), ranks = new Set(cards.map(rank)), boardRanks = new Set(o.board.map(rank));
+    const cards = o.hole.concat(o.board),
+      ranks = new Set(cards.map(rank)),
+      boardRanks = new Set(o.board.map(rank));
     if (ranks.has(14)) ranks.add(1);
-    const flushDraw = o.hole.some(h => cards.filter(c => Math.floor(c / 13) === Math.floor(h / 13)).length === 4);
-    const straightDraw = Array.from({length:10}, (_,i) => i + 1).some(low => {
-      const sequence = [low,low+1,low+2,low+3,low+4];
-      return sequence.filter(r => ranks.has(r)).length === 4 && o.hole.some(h => !boardRanks.has(rank(h)) && (sequence.includes(rank(h)) || rank(h) === 14 && low === 1));
+    const flushDraw = o.hole.some((h) => cards.filter((c) => Math.floor(c / 13) === Math.floor(h / 13)).length === 4);
+    let openEnd = false;
+    const straightDraw = Array.from({ length: 10 }, (_, i) => i + 1).some((low) => {
+      const sequence = [low, low + 1, low + 2, low + 3, low + 4],
+        have = sequence.filter((r) => ranks.has(r));
+      if (have.length !== 4 || !o.hole.some((h) => !boardRanks.has(rank(h)) && (sequence.includes(rank(h)) || (rank(h) === 14 && low === 1))))
+        return false;
+      openEnd = have[3] - have[0] === 3;
+      return true;
     });
     const draw = o.board.length < 5 && (flushDraw || straightDraw);
-    // On the river weak made hands can be turned into bluffs more often.
-    const frequency = aggression * (opponents === 1 ? 1 : opponents === 2 ? 0.75 : 0.55) * (inPosition ? 1.25 : 1) * (o.street === 3 ? 1.65 : 1);
-    // Raising into a bet is rarer; avoid expensive bluffs or unintentional shoves.
-    const affordable = cost <= pot * 0.35 && cost <= p.chips * 0.18;
-    const bluff = affordable && rng() < frequency * (cost > 0 ? (draw ? 0.65 : o.street === 3 ? 0.50 : 0.30) : 1);
-    const value = equity > Math.max(0.56, 1 / (opponents + 1) + 0.22);
-    if (
-      o.canRaise &&
-      max > o.current &&
-      o.players.some((q, i) => i !== o.seat && !q.folded && q.chips > 0) &&
-      (value || bluff)
-    ) {
-      let target =
-        o.current +
-        Math.max(
-          o.minRaise,
-          Math.round(((pot + cost) * (value ? 0.65 : 0.75)) / 10) * 10,
-        );
-      target = Math.min(max, target);
-      if ((value || target - p.bet <= p.chips * 0.4) && (target >= o.current + o.minRaise || target === max))
-        return { type: "raise", target };
+    // Heat: 0 nobody has bet this street, 1 facing its first bet, 2 facing a
+    // raise (chips of ours are already in on this street). Bettors hold better
+    // than random cards, so the sampled equity is capped by what the made hand
+    // is worth against their range.
+    const level = made(o.hole, o.board),
+      heat = cost === 0 ? 0 : p.bet > 0 ? 2 : 1,
+      worth =
+        (heat === 1 ? vsBettor[level] : vsRaiser[level]) +
+        (draw && level < 6 ? (flushDraw ? 0.2 : openEnd ? 0.18 : 0.08) : 0) -
+        0.07 * (opponents - 1),
+      adj = heat === 0 ? equity : Math.min(equity, Math.max(worth, equity * (heat === 1 ? 0.7 : 0.45)));
+    // Value is any pair heads-up and top pair in a multiway pot (a bit more on
+    // the river), stronger against a bet and stronger still against a raise.
+    // Raising a bet for value takes top pair on the flop, less on later streets.
+    const river = o.street === 3,
+      value = adj > (river ? 0.54 : 0.5) + 0.06 * (opponents - 1) + 0.08 * heat,
+      strongValue = adj > 0.5 + 0.06 * (opponents - 1) + 0.08 + (river ? 0.16 : o.street === 2 ? 0.08 : 0),
+      nuts = adj > 0.85,
+      // One pair in a pot already worth most of the stack is a calling hand.
+      cautious = level < 6 && pot + cost > stack * 0.9;
+    const frequency = brave * (opponents === 1 ? 1 : opponents === 2 ? 0.85 : 0.7) * (inPosition ? 1.2 : 1) * (river ? 1.3 : 1);
+    const size = (fraction) => o.current + Math.round(((pot + cost) * fraction) / 10) * 10;
+    let target = null;
+    if (canRaise) {
+      if (heat === 0) {
+        // Bet strong hands (trapping now and then), semi-bluff draws, stab by style.
+        // One pair in a big pot checks behind unless it is a strong overpair.
+        if (value && (!cautious || level >= 6 || (level === 5 && adj >= 0.8)) && rng() > (adj < 0.6 ? 0.2 : 0.08))
+          target = size(nuts ? 0.9 : adj > 0.7 ? 0.66 : 0.5);
+        else if (draw && rng() < (opponents === 1 ? 0.7 : 0.5)) target = size(0.7);
+        else if (!value && rng() < frequency) target = size(0.6);
+      } else if (heat === 1) {
+        // Raising a bet: value most of the time, draws and air only while it stays cheap.
+        const affordable = cost <= pot * 0.5 && cost <= p.chips * 0.25;
+        if (strongValue && !cautious && rng() < (nuts ? 1 : 0.75)) target = size(nuts ? 1 : adj > 0.75 ? 0.8 : 0.6);
+        else if (draw && cost <= pot * 0.6 && cost <= p.chips * 0.3 && rng() < brave * 0.75) target = size(0.8);
+        else if (!value && affordable && rng() < frequency * 0.45) target = size(0.75);
+      } else if (strongValue && !cautious && rng() < 0.5) target = size(nuts ? 1 : 0.8);
+      // A bluff never commits more than 40% of the stack; value may go all the way.
+      if (target && !strongValue && target - p.bet > p.chips * 0.4) target = null;
     }
+    if (target) return raiseTo(target);
+    // Chase a strong draw up to nearly pot odds on the flop and less on the
+    // turn, never fold two pair or better against a single bet; otherwise
+    // call a little lighter than the pot odds.
+    const drawOdds = flushDraw || openEnd ? (o.board.length === 3 ? 0.45 : 0.28) : o.board.length === 3 ? 0.3 : 0.15;
     if (
-      cost === 0 || draw ||
-      (equity >= odds + 0.035 && cost <= p.chips) ||
-      (cost >= p.chips && equity > odds + 0.06)
+      cost === 0 ||
+      (level >= 6 && heat < 2) ||
+      (draw && odds <= drawOdds) ||
+      (paid === cost ? adj >= odds + 0.015 + 0.03 * heat : adj > odds + 0.04 + 0.03 * heat)
     )
       return { type: "call" };
     return { type: "fold" };
@@ -494,6 +580,7 @@
     seatStatus,
     raiseTarget,
     decide,
+    made,
     labels,
   };
   if (typeof module !== "undefined") module.exports = api;
