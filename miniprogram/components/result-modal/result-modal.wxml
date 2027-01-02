@@ -19,7 +19,7 @@
           <text class="result-modal__score-label">合同分</text>
           <text class="result-modal__score-value result-modal__score-value--gold">{{contractScore}}</text>
         </view>
-        <view class="result-modal__score-item">
+        <view class="result-modal__score-item result-modal__score-item--wide">
           <text class="result-modal__score-label">本局积分{{rewardFull ? '（满分）' : (rewardZero ? '（零分）' : '')}}</text>
           <text class="result-modal__score-value">{{rewardText}}</text>
         </view>

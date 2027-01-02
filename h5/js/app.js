@@ -694,9 +694,20 @@
     const wasHidden = modal.hidden;
     modal.hidden = false;
     if (wasHidden) Sfx.play(view.settleIsWin ? 'win' : 'lose'); // 弹层首次出现才响（重渲不重复）
+    // 横幅拆两行：「三家防守成功！」大字 +「庄家 55 / 合同 100 分 · 罚分 …」小字——合成一行在面板宽度里
+    // 会折出孤零零一个「分」，有罚分时更长；拆开后面板也矮一截，罚分局的结算弹层不用滚动就全在屏内
     const banner = $('result-banner');
-    banner.textContent = view.settleBanner;
     banner.className = 'result-modal__banner' + (view.settleIsWin ? ' result-modal__banner--win' : '');
+    banner.innerHTML = '';
+    const sepIdx = view.settleBanner.indexOf(' · ');
+    const bannerHead = el('span', 'result-modal__banner-head');
+    bannerHead.textContent = sepIdx < 0 ? view.settleBanner : view.settleBanner.slice(0, sepIdx);
+    banner.appendChild(bannerHead);
+    if (sepIdx >= 0) {
+      const bannerSub = el('span', 'result-modal__banner-sub');
+      bannerSub.textContent = view.settleBanner.slice(sepIdx + 3);
+      banner.appendChild(bannerSub);
+    }
     const scores = $('result-scores');
     scores.innerHTML = '';
     const addItem = (label, value, gold) => {
