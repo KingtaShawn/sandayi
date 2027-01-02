@@ -9,10 +9,11 @@
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <link rel="manifest" href="manifest.webmanifest">
 <meta name="format-detection" content="telephone=no">
-<title>游戏小院 · 三打一、德州扑克、消除、经典弹球与数独</title>
+<title>游戏小院 · 三打一、中国麻将、德州扑克、消除、经典弹球与数独</title>
 <link rel="stylesheet" href="css/style.css">
 <link rel="stylesheet" href="css/arcade.css">
 <link rel="stylesheet" href="css/poker.css">
+<link rel="stylesheet" href="css/mahjong.css">
 <link rel="stylesheet" href="css/mini-games.css">
 <script defer src="js/font-size.js"></script>
 </head>
@@ -29,6 +30,9 @@
         </button>
         <button id="btn-enter-sandayi" class="game-entry game-entry--cards" aria-label="进入三打一">
           <span class="game-entry__icon" aria-hidden="true">♥</span><span class="game-entry__title">三打一</span>
+        </button>
+        <button id="btn-enter-mahjong" class="game-entry game-entry--mahjong" aria-label="进入中国麻将">
+          <span class="game-entry__icon" aria-hidden="true">🀄</span><span class="game-entry__title">中国麻将</span>
         </button>
         <button id="btn-enter-match3" class="game-entry game-entry--fruit" aria-label="进入果园消消乐" aria-describedby="lobby-match-progress">
           <span class="game-entry__icon" aria-hidden="true">🍎</span><span class="game-entry__title">果园消消乐</span>
@@ -141,6 +145,45 @@
     </main>
     <div id="poker-sizing-panel" class="poker-sizing-overlay" role="dialog" aria-modal="true" aria-labelledby="poker-sizing-title" hidden>
       <div class="poker-sizing-dialog"><div class="poker-sizing-head"><div><span>BET SIZE</span><h2 id="poker-sizing-title">选择加注尺度</h2></div><button id="poker-size-close" class="poker-size-close" type="button" aria-label="关闭加注尺度">×</button></div><div class="poker-size-options"><button id="poker-size-half" type="button" data-preset="half"><strong>½ 底池</strong><small></small></button><button id="poker-size-pot" type="button" data-preset="pot"><strong>全池</strong><small></small></button><button id="poker-size-double" type="button" data-preset="double"><strong>2倍底池</strong><small></small></button><button id="poker-size-triple" type="button" data-preset="triple"><strong>3倍底池</strong><small></small></button></div><p>按实际金额递增；不足最小加注或超过筹码时自动调整</p></div>
+    </div>
+  </section>
+
+  <section id="view-mahjong" class="arcade view mahjong" aria-label="中国麻将" hidden>
+    <header class="arcade-nav"><button id="mahjong-home" class="arcade-back">← 游戏大厅</button><strong>中国麻将 · 休闲规则</strong><button id="mahjong-rules" class="arcade-link">玩法</button></header>
+    <main class="mj-main">
+      <div id="mahjong-seats" class="mj-seats"></div>
+      <div class="mj-center">
+        <aside class="mj-side"><span class="mj-label">我的副露</span><div id="mahjong-melds" class="mj-melds" aria-label="我的副露"></div><p class="mj-note">点牌抬起，再点「打出」或再点一次这张牌</p></aside>
+        <div class="mj-pools">
+          <div id="mahjong-pool-2" class="mj-pool mj-pool--top" aria-label="对家牌河"></div>
+          <div id="mahjong-pool-3" class="mj-pool mj-pool--left" aria-label="上家牌河"></div>
+          <div class="mj-middle"><span id="mahjong-round" class="mj-round"></span><span id="mahjong-wall" class="mj-wall"></span><p id="mahjong-status" role="status" aria-live="polite"></p></div>
+          <div id="mahjong-pool-1" class="mj-pool mj-pool--right" aria-label="下家牌河"></div>
+          <div id="mahjong-pool-0" class="mj-pool mj-pool--bottom" aria-label="我的牌河"></div>
+        </div>
+        <aside class="mj-side"><span id="mahjong-winner-label" class="mj-label">牌桌记录</span><div id="mahjong-winner" class="mj-winner" aria-live="polite"></div><ol id="mahjong-log" class="mj-log"></ol></aside>
+      </div>
+      <div class="mj-bottom">
+        <div id="mahjong-hand" class="mj-hand" role="group" aria-label="我的手牌"></div>
+        <div class="mj-actions">
+          <div id="mahjong-chooser" class="mj-chooser" aria-label="选择组合" hidden></div>
+          <div class="mj-buttons">
+            <button id="mahjong-discard" class="mj-discard" disabled>打出</button>
+            <button id="mahjong-zimo" class="mj-hu" disabled>自摸</button>
+            <button id="mahjong-kong" disabled>杠</button>
+            <button id="mahjong-hu" class="mj-hu" hidden>胡</button>
+            <button id="mahjong-pong" hidden>碰</button>
+            <button id="mahjong-chi" hidden>吃</button>
+            <button id="mahjong-pass" class="mj-pass" hidden>过</button>
+            <button id="mahjong-next" disabled>下一局</button>
+            <button id="mahjong-reset">重新开桌</button>
+          </div>
+          <p id="mahjong-error" role="alert"></p>
+        </div>
+      </div>
+    </main>
+    <div id="mahjong-dialog" class="arcade-dialog" role="dialog" aria-modal="true" aria-labelledby="mahjong-dialog-title" hidden>
+      <div class="arcade-dialog__panel"><span id="mahjong-dialog-icon" class="arcade-dialog__icon" aria-hidden="true">🀄</span><h2 id="mahjong-dialog-title"></h2><p id="mahjong-dialog-body"></p><div class="arcade-dialog__actions"><button id="mahjong-dialog-primary" class="arcade-button"></button><button id="mahjong-dialog-secondary" class="arcade-button arcade-button--light"></button></div></div>
     </div>
   </section>
   <!-- ===== 首页 ===== -->
@@ -338,6 +381,7 @@
 <script src="js/popstar.js"></script>
 <script src="js/match3.js"></script>
 <script src="js/poker-engine.js"></script><script src="js/poker-motion.js"></script><script src="js/poker.js"></script>
+<script src="js/mahjong-engine.js"></script><script src="js/mahjong.js"></script>
 <script src="js/mini-games.js"></script>
 <script src="js/replay-archive.js"></script>
 <script src="js/app.js"></script>

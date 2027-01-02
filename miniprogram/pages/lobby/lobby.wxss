@@ -10,6 +10,7 @@ page { background: #123d32; }
 .icon { flex-shrink: 0; font-size: 24px; line-height: 1; }
 .name { font-size: 16px; font-weight: 700; white-space: nowrap; }
 .poker { background: #f3e2b9; }
+.mahjong { background: #f4dcd8; }
 .cards .icon { color: #b24b43; }
 .fruit { background: #e7efcf; }
 .stars { background: #e8e2f7; color: #42365e; }

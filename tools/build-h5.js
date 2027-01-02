@@ -44,6 +44,7 @@ function main() {
 
   fs.copyFileSync(path.join(ROOT, 'miniprogram/poker/engine.js'), path.join(H5, 'js/poker-engine.js'));
   fs.copyFileSync(path.join(ROOT, 'miniprogram/poker/motion.js'), path.join(H5, 'js/poker-motion.js'));
+  fs.copyFileSync(path.join(ROOT, 'miniprogram/mahjong/engine.js'), path.join(H5, 'js/mahjong-engine.js'));
   // 云端 sync 换算积分要用同一份规则：stats.js 原样拷进后端（tests/test-cloud-api.js 核对副本没过期）
   fs.copyFileSync(path.join(ROOT, 'miniprogram/services/stats.js'), path.join(H5, 'functions/api/_lib/stats.js'));
 

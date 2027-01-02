@@ -1,0 +1,69 @@
+<template name="mj-tile">
+  <view class="mj-tile {{cls}}"><text class="num">{{num}}</text><text wx:if="{{unit}}" class="unit">{{unit}}</text></view>
+</template>
+<template name="mj-meld">
+  <view class="meld-box"><view class="meld" aria-label="{{aria}}"><block wx:for="{{tiles}}" wx:for-item="tv" wx:key="index"><template is="mj-tile" data="{{...tv}}" /></block></view><text class="meld-kind">{{label}}</text></view>
+</template>
+<view class="mahjong">
+  <view class="topbar"><view class="back" bindtap="back">← 游戏大厅</view><view class="title">中国麻将 · 休闲规则</view><view class="link" bindtap="onRules">玩法</view></view>
+  <view class="seats">
+    <view wx:for="{{seats}}" wx:key="i" class="seat {{item.active?'active':''}} {{item.won?'winner':''}}">
+      <view class="avatar">{{item.avatar}}</view>
+      <view class="seat-info">
+        <view class="seat-name"><text class="wind">{{item.wind}}</text>{{item.name}}<text wx:if="{{item.dealer}}" class="dealer">庄</text></view>
+        <view class="seat-sub">{{item.score}} 分 · {{item.handCount}} 张</view>
+        <view class="seat-action">{{item.action}}</view>
+      </view>
+      <view class="seat-melds"><block wx:for="{{item.melds}}" wx:for-item="m" wx:key="index"><template is="mj-meld" data="{{...m}}" /></block></view>
+      <view class="backs" aria-hidden="true">
+        <block wx:if="{{item.backs}}"><block wx:for="{{item.backs}}" wx:for-item="tv" wx:key="index"><template is="mj-tile" data="{{...tv}}" /></block></block>
+        <block wx:else><view wx:for="{{item.backCount}}" wx:key="*this" class="back"></view></block>
+      </view>
+    </view>
+  </view>
+  <view class="center">
+    <view class="side">
+      <text class="label">我的副露</text>
+      <view class="melds"><block wx:for="{{melds}}" wx:for-item="m" wx:key="index"><template is="mj-meld" data="{{...m}}" /></block></view>
+      <text class="note">点牌抬起，再点「打出」或再点一次这张牌</text>
+    </view>
+    <view class="pools">
+      <view class="pool pool-top" aria-label="对家牌河"><block wx:for="{{pools[2]}}" wx:for-item="tv" wx:key="index"><template is="mj-tile" data="{{...tv}}" /></block></view>
+      <view class="pool pool-left" aria-label="上家牌河"><block wx:for="{{pools[3]}}" wx:for-item="tv" wx:key="index"><template is="mj-tile" data="{{...tv}}" /></block></view>
+      <view class="middle"><text class="round">{{round}}</text><text class="wall">{{wall}}</text><text class="status" aria-live="polite">{{status}}</text></view>
+      <view class="pool pool-right" aria-label="下家牌河"><block wx:for="{{pools[1]}}" wx:for-item="tv" wx:key="index"><template is="mj-tile" data="{{...tv}}" /></block></view>
+      <view class="pool pool-bottom" aria-label="我的牌河"><block wx:for="{{pools[0]}}" wx:for-item="tv" wx:key="index"><template is="mj-tile" data="{{...tv}}" /></block></view>
+    </view>
+    <view class="side side-right">
+      <text class="label">{{winner ? winner.title : '牌桌记录'}}</text>
+      <view wx:if="{{winner}}" class="winner">
+        <block wx:for="{{winner.melds}}" wx:for-item="m" wx:key="index"><template is="mj-meld" data="{{...m}}" /></block>
+        <view wx:for="{{winner.groups}}" wx:for-item="g" wx:key="index" class="group"><block wx:for="{{g}}" wx:for-item="tv" wx:key="index"><template is="mj-tile" data="{{...tv}}" /></block></view>
+      </view>
+      <scroll-view scroll-y class="log"><view wx:for="{{log}}" wx:key="index" class="log-item">{{item}}</view></scroll-view>
+    </view>
+  </view>
+  <view class="bottom">
+    <view class="hand" aria-label="我的手牌">
+      <block wx:for="{{hand}}" wx:for-item="tv" wx:key="index"><view class="mj-tile {{tv.cls}}" data-index="{{index}}" bindtap="onTileTap" aria-label="{{tv.label}}"><text class="num">{{tv.num}}</text><text wx:if="{{tv.unit}}" class="unit">{{tv.unit}}</text></view></block>
+    </view>
+    <view class="actions">
+      <view wx:if="{{chooser}}" class="chooser">
+        <view wx:for="{{chooser.options}}" wx:key="index" data-index="{{index}}" class="option" bindtap="onChooserOption"><block wx:for="{{item.tiles}}" wx:for-item="tv" wx:key="index"><template is="mj-tile" data="{{...tv}}" /></block></view>
+        <view class="option option-text" bindtap="onChooserCancel">取消</view>
+      </view>
+      <view class="buttons">
+        <button hidden="{{btn.discardHidden}}" disabled="{{btn.discardDisabled}}" class="discard" bindtap="onDiscard">打出</button>
+        <button hidden="{{btn.zimoHidden}}" disabled="{{btn.zimoDisabled}}" class="hu" bindtap="onZimo">自摸</button>
+        <button hidden="{{btn.kongHidden}}" disabled="{{btn.kongDisabled}}" data-kind="kong" bindtap="onChoose">杠</button>
+        <button hidden="{{btn.huHidden}}" disabled="{{btn.huDisabled}}" class="hu" bindtap="onHu">胡</button>
+        <button hidden="{{btn.pongHidden}}" disabled="{{btn.pongDisabled}}" bindtap="onPong">碰</button>
+        <button hidden="{{btn.chiHidden}}" disabled="{{btn.chiDisabled}}" data-kind="chi" bindtap="onChoose">吃</button>
+        <button hidden="{{btn.passHidden}}" class="pass" bindtap="onPass">过</button>
+        <button hidden="{{btn.nextHidden}}" disabled="{{btn.nextDisabled}}" bindtap="onNext">下一局</button>
+        <button bindtap="onReset">重新开桌</button>
+      </view>
+      <text class="error" aria-live="polite">{{error}}</text>
+    </view>
+  </view>
+</view>

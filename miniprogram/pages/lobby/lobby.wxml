@@ -5,6 +5,7 @@
     <view class="entries">
       <button class="entry poker" bindtap="onPoker" aria-label="进入德州扑克"><text class="icon" aria-hidden="true">♠</text><text class="name">德州扑克</text></button>
       <button class="entry cards" bindtap="onCards" aria-label="进入三打一"><text class="icon" aria-hidden="true">♥</text><text class="name">三打一</text></button>
+      <button class="entry mahjong" bindtap="onMahjong" aria-label="进入中国麻将"><text class="icon" aria-hidden="true">🀄</text><text class="name">中国麻将</text></button>
       <button class="entry fruit" bindtap="onMatch3" aria-label="进入果园消消乐"><text class="icon" aria-hidden="true">🍎</text><text class="name">果园消消乐</text></button>
       <button class="entry stars" bindtap="onPopstar" aria-label="进入消灭星星"><text class="icon" aria-hidden="true">★</text><text class="name">消灭星星</text></button>
       <button class="entry breakout" bindtap="onBreakout" aria-label="进入经典弹球"><text class="icon" aria-hidden="true">●</text><text class="name">经典弹球</text></button>

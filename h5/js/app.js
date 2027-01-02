@@ -72,19 +72,22 @@
   let pokerUI = null;
   let breakoutUI = null;
   let sudokuUI = null;
+  let mahjongUI = null;
   function showView(name) {
     if (match3UI) match3UI.close();
     if (popstarUI) popstarUI.close();
     if (pokerUI) pokerUI.close();
     if (breakoutUI) breakoutUI.close();
     if (sudokuUI) sudokuUI.close();
-    ['lobby', 'match3', 'popstar', 'poker', 'breakout', 'sudoku', 'home', 'rules', 'public-replays', 'table'].forEach((v) => { $('view-' + v).hidden = (v !== name); });
-    const arcade = ['poker', 'lobby', 'match3', 'popstar', 'breakout', 'sudoku'].includes(name);
+    if (mahjongUI) mahjongUI.close();
+    ['lobby', 'match3', 'popstar', 'poker', 'breakout', 'sudoku', 'mahjong', 'home', 'rules', 'public-replays', 'table'].forEach((v) => { $('view-' + v).hidden = (v !== name); });
+    const arcade = ['poker', 'lobby', 'match3', 'popstar', 'breakout', 'sudoku', 'mahjong'].includes(name);
     document.documentElement.classList.toggle('arcade-mode', arcade);
     if (Sfx.setActive) Sfx.setActive(!arcade);
     if (name === 'match3' && match3UI) match3UI.open();
     if (name === 'popstar' && popstarUI) popstarUI.open();
     if (name === 'poker' && pokerUI) pokerUI.open();
+    if (name === 'mahjong' && mahjongUI) mahjongUI.open();
     if (name === 'breakout') {
       if (!breakoutUI) breakoutUI = window.createBreakoutUI({ navigate: showView, storage });
       breakoutUI.open();
@@ -1651,6 +1654,7 @@
   $('btn-enter-match3').addEventListener('click', () => showView('match3'));
   $('btn-enter-breakout').addEventListener('click', () => showView('breakout'));
   $('btn-enter-sudoku').addEventListener('click', () => showView('sudoku'));
+  $('btn-enter-mahjong').addEventListener('click', () => showView('mahjong'));
   $('btn-home-lobby').addEventListener('click', returnToLobby);
   $('btn-table-lobby').addEventListener('click', returnToLobby);
   $('btn-start').addEventListener('click', () => {
@@ -1900,6 +1904,7 @@
   match3UI = window.createMatch3UI({ navigate: showView, storage });
   pokerUI = window.createPokerUI({ navigate: showView });
   popstarUI = window.createPopstarUI({ navigate: showView, storage });
+  mahjongUI = window.createMahjongUI({ navigate: showView, storage });
   showView('lobby');
   const statsMigrated = migrateStats(); // 老记录换到现行积分规则，要在首页战绩渲染之前
   renderHome();

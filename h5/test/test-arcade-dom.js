@@ -13,12 +13,13 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 test('H5 发布产物：所有本地 CSS/JS/manifest 引用存在且使用同一版本', () => {
   const html = fs.readFileSync(path.join(H5, 'dist/index.html'), 'utf8');
   const refs = Array.from(html.matchAll(/(?:src|href)="((?:css|js)\/[^"?]+|manifest\.webmanifest)\?v=([^"]+)"/g));
-  assert.equal(refs.length, 18);
+  assert.equal(refs.length, 21);
   assert.equal(new Set(refs.map((ref) => ref[2])).size, 1);
   refs.forEach((ref) => assert.ok(fs.existsSync(path.join(H5, 'dist', ref[1])), ref[1]));
   assert.match(html, /id="btn-enter-match3"/);
   assert.match(html, /id="btn-enter-breakout"/);
   assert.match(html, /id="btn-enter-sudoku"/);
+  assert.match(html, /id="btn-enter-mahjong"/);
   assert.ok(refs.some((ref) => ref[1] === 'js/font-size.js'));
   assert.match(html, /src="icons\/poker-dealer\.jpg"/);
   assert.ok(fs.existsSync(path.join(H5, 'dist/icons/poker-dealer.jpg')));
@@ -70,7 +71,7 @@ function boot(saved, { normalMotion = false, starSaved, pokerSetup, sudokuSaved 
   if (starSaved) w.localStorage.setItem('popstar:progress:v1', starSaved);
   if (saved) w.localStorage.setItem(KEY, saved);
   if (sudokuSaved) w.localStorage.setItem('sudoku:progress:v1', sudokuSaved);
-  for (const script of ['game-bundle.js', 'arcade-motion.js', 'popstar.js', 'match3.js', 'poker-engine.js', 'poker-motion.js', 'poker.js', 'mini-games.js', 'replay-archive.js', 'app.js']) {
+  for (const script of ['game-bundle.js', 'arcade-motion.js', 'popstar.js', 'match3.js', 'poker-engine.js', 'poker-motion.js', 'poker.js', 'mahjong-engine.js', 'mahjong.js', 'mini-games.js', 'replay-archive.js', 'app.js']) {
     w.eval(fs.readFileSync(path.join(H5, 'js', script), 'utf8'));
     if (script === 'poker-engine.js' && pokerSetup) {
       const create = w.Poker.create;
@@ -256,7 +257,7 @@ test('H5 消灭星星：四个入口、提示、完整盘面终局、下一关/�
     assert.equal(p.$('star-board').getAttribute('aria-busy'),'false');
   }
   try {
-    assert.equal(p.w.document.querySelectorAll('.game-entry').length,6);
+    assert.equal(p.w.document.querySelectorAll('.game-entry').length,7);
     const fruitSaved=p.w.localStorage.getItem(KEY);
     p.click('btn-enter-popstar');assert.equal(p.$('view-popstar').hidden,false);
     assert.equal(p.$('star-board').children.length,100);
@@ -417,4 +418,69 @@ test('H5 摊牌展示牌型并只高亮赢家组合的五张牌',async()=>{
 test('H5 对手全部弃牌时说明获胜原因，不高亮虚构牌型',async()=>{
   const p=boot(null,{pokerSetup:s=>{s.hand=1;s.dealer=0;s.board=[];s.players[0].hole=[1,2];s.players[0].total=10;s.players[1].total=20;s.awards=[30,0,0,0,0,0,0];s.winners=[0];}});
   try{p.click('btn-enter-poker');await sleep(80);assert.equal(p.$('poker-winning-hands').textContent,'你 · 无人跟注获胜');assert.equal(p.w.document.querySelectorAll('.winning-card').length,0);}finally{p.close();}
+});
+
+const KEY_MAHJONG = 'mahjong:table:v1';
+// 轮到玩家打牌（手牌里有没有变灰的牌）、可副露或一局结束三者之一
+const mahjongTurn = (p) => !!p.$('mahjong-hand').querySelector('.mj-tile:not(.idle)');
+async function waitMahjong(p) {
+  for (let i = 0; i < 600; i++) {
+    if (mahjongTurn(p) || !p.$('mahjong-pass').hidden || !p.$('mahjong-dialog').hidden) return;
+    await sleep(20);
+  }
+  throw new Error('麻将没有轮到玩家');
+}
+
+test('H5 麻将：大厅入口、三家 AI 面板、开局 14 张、点牌打出后 AI 接着走、离开后暂停', async () => {
+  const p = boot();
+  try {
+    p.click('btn-enter-mahjong'); assert.equal(p.$('view-mahjong').hidden, false);
+    assert.equal(p.$('mahjong-hand').querySelectorAll('.mj-tile').length, 14, '你坐庄先摸 14 张');
+    assert.deepEqual(Array.from(p.w.document.querySelectorAll('.mj-seat-name'), e => e.textContent.replace(/[东南西北庄]/g, '')), ['马老五', '慢而稳', '长毛头']);
+    assert.equal(p.w.document.querySelectorAll('#mahjong-seat-0').length, 0, '自己不在对面板里');
+    assert.match(p.$('mahjong-round').textContent, /第 1 局 · 你 坐庄/);
+    assert.equal(p.$('mahjong-zimo').disabled, true);
+    assert.equal(p.$('mahjong-discard').disabled, true, '没选牌不能打出');
+    p.$('mahjong-hand').children[3].click();
+    assert.ok(p.$('mahjong-hand').children[3].classList.contains('selected'), '点一下抬起');
+    assert.equal(p.$('mahjong-discard').disabled, false);
+    p.click('mahjong-discard');
+    assert.equal(p.$('mahjong-pool-0').querySelectorAll('.mj-tile').length, 1);
+    assert.equal(p.$('mahjong-hand').querySelectorAll('.mj-tile').length, 13);
+    await waitMahjong(p);
+    assert.ok(p.$('mahjong-log').children.length >= 2, 'AI 已经打过牌');
+    p.click('mahjong-home'); assert.equal(p.$('view-lobby').hidden, false);
+    const log = p.$('mahjong-log').textContent; await sleep(300);
+    assert.equal(p.$('mahjong-log').textContent, log, '离开后 AI 不再走牌');
+    p.click('btn-enter-mahjong'); assert.equal(p.$('view-mahjong').hidden, false);
+    assert.ok([13, 14].includes(p.$('mahjong-hand').querySelectorAll('.mj-tile').length), '回来接着上一局');
+    assert.match(p.$('mahjong-round').textContent, /第 1 局/, '还是原来那一局');
+  } finally { p.close(); }
+});
+
+test('H5 麻将：完整一局经玩家操作到结算，下一局、玩法说明、重新开桌清存档', async () => {
+  const p = boot();
+  try {
+    p.click('btn-enter-mahjong');
+    for (let step = 0; step < 500 && p.$('mahjong-dialog').hidden; step++) {
+      if (!p.$('mahjong-pass').hidden) p.click('mahjong-pass');
+      else if (mahjongTurn(p)) { p.$('mahjong-hand').children[0].click(); p.click('mahjong-discard'); }
+      await sleep(15);
+    }
+    assert.equal(p.$('mahjong-dialog').hidden, false);
+    assert.match(p.$('mahjong-dialog-title').textContent, /胡了|自摸|流局/);
+    assert.equal(p.$('mahjong-next').disabled, false);
+    const saved = p.w.GameCore.storage.get(KEY_MAHJONG);
+    assert.equal(saved.hands, 1);
+    assert.equal(saved.scores.reduce((a, b) => a + b, 0), 0, '四人分数和为零');
+    assert.ok(p.$('mahjong-log').textContent.length > 0);
+    p.click('mahjong-dialog-primary');
+    assert.equal(p.$('mahjong-dialog').hidden, true);
+    p.click('mahjong-rules'); assert.match(p.$('mahjong-dialog-body').textContent, /番型：平胡 1/); p.click('mahjong-dialog-primary');
+    p.click('mahjong-reset'); p.$('mahjong-dialog-secondary').click();
+    assert.ok(p.w.GameCore.storage.get(KEY_MAHJONG), '取消后存档保留');
+    p.click('mahjong-reset'); p.$('mahjong-dialog-primary').click();
+    assert.equal(p.w.GameCore.storage.get(KEY_MAHJONG), null, '重新开桌清存档');
+    assert.match(p.$('mahjong-round').textContent, /第 1 局/);
+  } finally { p.close(); }
 });

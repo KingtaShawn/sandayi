@@ -1,0 +1,98 @@
+/* 中国麻将：横屏牌桌，容器单位随牌桌尺寸缩放；竖持手机旋转成横屏（与德州扑克一致）。 */
+.mahjong { position: relative; width: 100%; height: 100dvh; min-height: 0; overflow: hidden; container-type: size; background: radial-gradient(ellipse at 50% 0, #233229 0, #101b18 50%, #0b1412 100%); color: #efe9d9; font-family: system-ui, sans-serif; }
+.mahjong .arcade-nav { width: 100%; height: 8cqh; min-height: 0; padding: 0 2cqw; display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: clamp(10px, 2.8cqh, 16px); color: #efe9d9; border-bottom: 1px solid #ffffff1a; }
+.mahjong .arcade-nav strong { color: #efe9d9; font-weight: 700; }
+.mahjong .arcade-back, .mahjong .arcade-link { min-height: 0; padding: 0; font-size: inherit; }
+.mj-main { position: relative; height: 92cqh; display: grid; grid-template-rows: 15cqh minmax(0, 1fr) 27cqh; }
+
+/* 骨牌：奶白底、下沿厚边；数字蓝，万字红、条绿、筒红；风黑、中红、发绿、白板空框。 */
+.mj-tile { --w: 4.6cqh; box-sizing: border-box; flex: none; width: var(--w); height: calc(var(--w) * 1.32); display: inline-flex; flex-direction: column; align-items: center; justify-content: center; border-radius: calc(var(--w) * .14); background: linear-gradient(#fffdf6, #f1ead8); box-shadow: 0 calc(var(--w) * .09) 0 #cdc3a5, 0 2px 4px #0006, inset 0 0 0 1px #e6dfca; color: #1b2a33; line-height: 1; user-select: none; vertical-align: middle; }
+.mj-tile i, .mj-tile em { font-style: normal; font-weight: 800; }
+.mj-tile i { font-size: calc(var(--w) * .5); color: #1f5fa6; }
+.mj-tile em { font-size: calc(var(--w) * .4); margin-top: calc(var(--w) * .04); }
+.t-wan em { color: #c0392b; }
+.t-tiao em { color: #1e8449; }
+.t-tong em { color: #c0392b; }
+.t-honor i { font-size: calc(var(--w) * .62); color: #1d1d1d; }
+.t-h31 i { color: #d0202a; }
+.t-h32 i { color: #1e8449; }
+.t-bai i { width: 54%; height: 64%; border: 2px solid #2a5db0; border-radius: 2px; box-shadow: inset 0 0 0 2px #fffdf6, inset 0 0 0 3px #2a5db0; }
+.mj-tile.mini { --w: clamp(10px, 3.4cqh, 30px); }
+.mj-tile.pool { --w: clamp(12px, 5.4cqh, 46px); }
+.mj-tile.pool.last { box-shadow: 0 calc(var(--w) * .09) 0 #cdc3a5, 0 0 0 2px #ffd174, 0 2px 6px #0008; transform: translateY(-1px); }
+.mj-tile.win { box-shadow: 0 calc(var(--w) * .09) 0 #cdc3a5, 0 0 0 2px #ffcf67, 0 0 10px #ffe484d9; }
+.mj-tile.taken { box-shadow: 0 calc(var(--w) * .09) 0 #cdc3a5, inset 0 0 0 2px #d9534f; }
+
+/* 对手面板：马老五 | 慢而稳 | 长毛头 */
+.mj-seats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1cqw; padding: 1cqh 2cqw 0; min-height: 0; }
+.mj-seat { display: flex; align-items: center; gap: .8cqw; min-width: 0; padding: .8cqh 1cqw; border: 1px solid #8c7550; border-radius: 3cqh; background: linear-gradient(135deg, #25382e, #101e19); box-shadow: 0 4px 14px #0008; }
+.mj-seat.active { border-color: #f4cf7e; box-shadow: 0 0 0 3px #dcb46255, 0 4px 18px #0009; }
+.mj-seat.winner { background: linear-gradient(135deg, #d34b70, #842a4c); border-color: #ffd3dd; box-shadow: 0 0 0 3px #ffb4c599, 0 0 20px #ff608288; }
+.mj-avatar { flex: none; display: grid; place-items: center; width: 7.5cqh; height: 7.5cqh; border-radius: 50%; background: linear-gradient(145deg, #c79f65, #70533c); border: 2px solid #dfc497; color: #fff8e5; font-weight: 800; font-size: 3.2cqh; }
+.mj-seat.winner .mj-avatar { background: linear-gradient(145deg, #ffb5c6, #b0385a); border-color: #ffe1e6; }
+.mj-seat-info { display: flex; flex-direction: column; gap: .2cqh; line-height: 1.15; min-width: 0; white-space: nowrap; }
+.mj-seat-name { display: flex; align-items: center; gap: .4cqw; font-size: clamp(10px, 2.7cqh, 15px); color: #fff6e3; }
+.mj-wind { display: inline-grid; place-items: center; width: 3.8cqh; height: 3.8cqh; min-width: 14px; min-height: 14px; border-radius: 50%; background: #1d3a5a; color: #cfe6ff; font-size: clamp(8px, 1.9cqh, 11px); }
+.mj-dealer { padding: 0 .4cqw; border-radius: 3px; background: #8e2443; color: #fff4db; font-size: clamp(7px, 1.7cqh, 10px); }
+.mj-seat-sub { font-size: clamp(8px, 2cqh, 11px); color: #e2bb72; }
+.mj-seat-action { font-size: clamp(8px, 1.9cqh, 11px); color: #c2cfc0; overflow: hidden; text-overflow: ellipsis; }
+.mj-seat.active .mj-seat-action { color: #ffe08a; }
+.mj-seat .mj-melds { margin-left: auto; }
+.mj-backs { flex: none; display: flex; padding-left: .8cqh; }
+.mj-back { width: 1.5cqh; min-width: 6px; height: 5.4cqh; margin-left: .25cqh; border: 1px solid #e9dfc6; border-radius: 2px; background: linear-gradient(135deg, #2f7a57, #1d4b36); box-shadow: 0 1px 2px #0007; }
+.mj-back:first-child { margin-left: 0; }
+.mj-backs .mj-tile { margin-left: -1.4cqh; }
+.mj-backs .mj-tile:first-child { margin-left: 0; }
+
+/* 中间：副露 | 牌河九宫 | 记录 */
+.mj-center { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: stretch; min-height: 0; }
+.mj-side { display: flex; flex-direction: column; gap: 1cqh; min-width: 0; padding: 1.5cqh 1.5cqw; overflow: hidden; }
+.mj-label { font-size: clamp(8px, 1.9cqh, 11px); letter-spacing: .15em; color: #d2ad6d; font-weight: 700; }
+.mj-melds { display: flex; flex-wrap: wrap; gap: .8cqh; }
+.mj-meld-box { display: flex; flex-direction: column; align-items: center; gap: .3cqh; }
+.mj-meld { display: flex; gap: .2cqh; padding: .3cqh; border-radius: .6cqh; background: #ffffff0d; }
+.mj-meld-kind { font-size: clamp(7px, 1.6cqh, 10px); color: #c2cfc0; }
+.mj-note { margin: 0; font-size: clamp(8px, 1.8cqh, 11px); line-height: 1.5; color: #9baa9e; }
+.mj-winner { display: flex; flex-wrap: wrap; align-items: flex-start; gap: .6cqh; }
+.mj-group { display: flex; gap: .2cqh; padding: .3cqh; border-radius: .6cqh; background: #ffffff0d; }
+.mj-log { flex: 1; min-height: 0; margin: 0; padding: 0 0 0 1.3em; overflow: auto; font-size: clamp(8px, 1.9cqh, 12px); line-height: 1.5; color: #aab8aa; }
+.mj-pools { display: grid; grid-template-columns: auto auto auto; grid-template-rows: auto 1fr auto; gap: .8cqh; justify-content: center; padding: 1cqh 0; }
+.mj-pool { display: grid; gap: 2px; align-content: start; }
+.mj-pool--top, .mj-pool--bottom { grid-template-columns: repeat(7, auto); }
+.mj-pool--left, .mj-pool--right { grid-template-columns: repeat(3, auto); align-content: center; }
+.mj-pool--top { grid-column: 2; grid-row: 1; }
+.mj-pool--left { grid-column: 1; grid-row: 1 / 4; }
+.mj-middle { grid-column: 2; grid-row: 2; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .5cqh; padding: 0 1cqw; text-align: center; }
+.mj-pool--right { grid-column: 3; grid-row: 1 / 4; }
+.mj-pool--bottom { grid-column: 2; grid-row: 3; }
+.mj-round { font-size: clamp(8px, 1.9cqh, 11px); color: #d2ad6d; letter-spacing: .08em; }
+.mj-wall { font-size: clamp(10px, 2.5cqh, 15px); color: #f1d59c; font-weight: 700; }
+#mahjong-status { margin: 0; min-height: 2.4cqh; font-size: clamp(8px, 2cqh, 12px); line-height: 1.3; color: #e3dfc8; }
+
+/* 底部：手牌 | 操作 */
+.mj-bottom { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2cqw; padding: 3.5cqh 2cqw 1.5cqh; min-height: 0; }
+.mj-hand { display: flex; justify-content: center; align-items: flex-end; gap: .3cqh; min-width: 0; }
+.mj-hand .mj-tile { --w: clamp(19px, 7.2cqh, 58px); cursor: pointer; transition: transform .12s, box-shadow .12s; }
+.mj-hand .mj-tile.idle { cursor: default; }
+.mj-hand .mj-tile.drawn { margin-left: 2cqh; }
+.mj-hand .mj-tile.selected { transform: translateY(-2.6cqh); box-shadow: 0 calc(var(--w) * .09) 0 #cdc3a5, 0 8px 16px #000a, 0 0 0 2px #ffd174; }
+.mj-actions { display: flex; flex-direction: column; gap: .8cqh; width: clamp(120px, 21cqw, 230px); }
+.mj-chooser { display: flex; flex-wrap: wrap; gap: .6cqh; }
+.mj-option { display: inline-flex; gap: .15cqh; padding: .4cqh; border: 1px solid #8c7550; border-radius: .8cqh; background: #1a3025; cursor: pointer; }
+.mj-option--text { align-items: center; padding: .4cqh 1cqw; color: #f4efe1; font-size: clamp(9px, 2.2cqh, 13px); }
+.mj-buttons { display: grid; grid-template-columns: 1fr 1fr; gap: .8cqh; }
+.mj-buttons button { min-height: 6.4cqh; padding: 0 .6cqw; border: 1px solid #789080; border-radius: 8px; background: #263d30; color: #f4efe1; font-size: clamp(10px, 2.5cqh, 15px); font-weight: 700; white-space: nowrap; cursor: pointer; }
+.mj-buttons .mj-discard { background: #49755c; }
+.mj-buttons .mj-hu { background: #b8323f; border-color: #ff9c9c; color: #fff5f0; }
+.mj-buttons .mj-pass { background: #573e3a; }
+.mj-buttons button:disabled { opacity: .38; cursor: not-allowed; }
+.mj-buttons button[hidden] { display: none; }
+#mahjong-error { margin: 0; min-height: 1.8cqh; text-align: center; font-size: clamp(8px, 2cqh, 12px); color: #f0a89d; }
+
+.mahjong .arcade-dialog { position: absolute; z-index: 100; }
+.mahjong .arcade-dialog h2 { font-size: clamp(16px, 5cqh, 26px); }
+.mahjong .arcade-dialog p { font-size: clamp(11px, 2.6cqh, 15px); }
+.mahjong .arcade-dialog__panel { width: min(460px, 86cqw); }
+
+@media (orientation: portrait) and (pointer: coarse) { .mahjong { position: fixed; top: 0; left: 100vw; width: 100dvh; height: 100vw; transform-origin: top left; transform: rotate(90deg); z-index: 1000; } }
+@media (prefers-reduced-motion: reduce) { .mahjong * { animation: none !important; transition: none !important; } }

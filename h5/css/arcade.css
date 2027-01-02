@@ -23,6 +23,7 @@ html.arcade-mode #app { position: static; width: 100%; height: 100%; max-width: 
 .game-entry__title { font-size: 16px; font-weight: 750; white-space: nowrap; }
 .game-entry--poker { background: #f3e2b9; }
 .game-entry--cards .game-entry__icon { color: #b24b43; }
+.game-entry--mahjong { background: #f4dcd8; }
 .game-entry--fruit { background: #e7efcf; }
 .game-entry--stars { background: #e8e2f7; color: #42365e; }
 .game-entry--stars .game-entry__icon { color: #8b6023; }
