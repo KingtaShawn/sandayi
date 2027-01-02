@@ -44,6 +44,17 @@ test('小程序：路由、页面 JSON 和模板事件完整，大厅入口指�
     const handlers = new Set(Array.from(template.matchAll(/bindtap="([^"]+)"/g), (m) => m[1]));
     for (const h of handlers) assert.equal(typeof t.page[h], 'function', h);
     assert.match(fs.readFileSync(path.resolve(__dirname, '../miniprogram/pages/lobby/lobby.js'), 'utf8'), /onMahjong\(\) \{ wx\.navigateTo\(\{ url: '\/pages\/mahjong\/mahjong' \}\); \}/);
+    // 牌面：34 张传统图案转成 base64 图片放在页面数据里给一次；模板里每处出牌的地方都把 faces 传进去，图片盖在数字上
+    const faces = t.page.data.faces;
+    assert.equal(faces.length, 34);
+    assert.ok(faces.every((f) => f.startsWith('data:image/svg+xml;base64,')));
+    assert.ok(Buffer.from(faces[0].split(',')[1], 'base64').toString('utf8').includes('>萬<'), '万子牌面解码回来是繁体「萬」的 SVG');
+    const uses = Array.from(template.matchAll(/<template is="mj-(?:tile|meld|backs)" data="([^"]*)"/g), (m) => m[1]);
+    assert.equal(uses.length, 14, '牌河 4 + 副露 4 + 牌背 3 + 选择面板 1 + 模板内 2');
+    assert.ok(uses.every((d) => d.includes('faces: faces')), '每处都把 faces 传进模板');
+    assert.match(template, /<image wx:if="\{\{faces\[t\]\}\}" class="face" src="\{\{faces\[t\]\}\}" mode="aspectFit"/);
+    assert.match(template, /<image wx:if="\{\{faces\[tv\.t\]\}\}" class="face" src="\{\{faces\[tv\.t\]\}\}" mode="aspectFit"/);
+    assert.match(fs.readFileSync(path.resolve(__dirname, '../miniprogram/pages/mahjong/mahjong.wxss'), 'utf8'), /\.mj-tile \.face \{ position: absolute;/);
   } finally { t.close(); }
 });
 

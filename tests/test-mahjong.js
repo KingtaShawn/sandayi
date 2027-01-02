@@ -29,6 +29,30 @@ test("牌墙 136 张、每种 4 张；开局四家 13 张、你先坐庄", () =>
   assert.equal(E.label(h(6)), "白");
 });
 
+test("牌面：34 张各不相同的传统图案 SVG——万子写「一～九 / 萬」、风牌「東南西北」、筒子索子按点数递增、白板蓝框", () => {
+  const faces = Array.from({ length: 34 }, (_, t) => E.face(t));
+  const count = (t, tag) => (faces[t].match(new RegExp("<" + tag, "g")) || []).length;
+  assert.equal(new Set(faces).size, 34);
+  for (const f of faces) {
+    assert.match(f, /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" viewBox="0 0 100 132" width="100" height="132">/);
+    assert.ok(f.endsWith("</svg>") && !f.includes("id=") && !f.includes("<script") && !f.includes("href"), "不带 id 和脚本，同一页可以内联几十张");
+  }
+  assert.ok(faces[0].includes(">一<") && faces[0].includes(">萬<") && faces[8].includes(">九<"), "万子：上写数字、下写「萬」");
+  assert.ok(!faces.slice(0, 9).join("").includes(">万<"), "牌面用繁体「萬」");
+  assert.deepEqual([27, 28, 29, 30].map((t) => faces[t].match(/>(.)<\/text>/)[1]), ["東", "南", "西", "北"], "风牌用繁体「東」");
+  assert.match(faces[31], /fill="#c0392b">中<\/text>/, "中是红的");
+  assert.match(faces[32], /fill="#2e8b57">發<\/text>/, "發是绿的、写繁体");
+  assert.ok(!faces[33].includes("<text") && count(33, "rect") === 2, "白板：只有蓝框没有字");
+  assert.ok(count(18, "circle") > 8, "一筒：多层同心圆");
+  for (let n = 2; n <= 9; n++) assert.equal(count(17 + n, "circle"), 3 * n, `${n}筒有 ${n} 枚`);
+  assert.ok(faces[9].includes("<ellipse") && count(9, "rect") === 2, "一条：鸟栖在一根竹上");
+  for (let n = 2; n <= 9; n++) assert.equal(count(8 + n, "rect"), 3 * n, `${n}条有 ${n} 节竹`);
+  assert.ok(E.face(5, "#fff").includes('<rect width="100" height="132" fill="#fff"/>'), "传 bg 画不透明底（小程序当图片盖在数字上）");
+  assert.ok(!E.face(5).includes('<rect width'), "不传 bg 是透明的（H5 内联在骨牌上）");
+  assert.throws(() => E.face(34), /没有这种牌/);
+  assert.throws(() => E.face(1.5), /没有这种牌/);
+});
+
 test("胡牌判定与向听：平胡、碰碰胡、七对（四张算两对）、十三幺", () => {
   const cases = [
     ["四顺一对", tiles(m(1), m(2), m(3), m(4), m(5), m(6), m(7), m(8), m(9), s(2), s(3), s(4), p(5), p(5)), 0, -1, true],

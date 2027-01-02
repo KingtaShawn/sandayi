@@ -5,18 +5,9 @@
 .mahjong .arcade-back, .mahjong .arcade-link { min-height: 0; padding: 0; font-size: inherit; }
 .mj-main { position: relative; height: 92cqh; display: grid; grid-template-rows: minmax(0, 1fr) 26cqh; }
 
-/* 骨牌：奶白底、下沿厚边；数字蓝，万字红、条绿、筒红；风黑、中红、发绿、白板空框。 */
+/* 骨牌：奶白底、下沿厚边；牌面是引擎 face(t) 画的传统麻将图案（内联 SVG：萬子、筒子、索子、風牌、中發白）。 */
 .mj-tile { --w: 4.6cqh; box-sizing: border-box; flex: none; width: var(--w); height: calc(var(--w) * 1.32); display: inline-flex; flex-direction: column; align-items: center; justify-content: center; border-radius: calc(var(--w) * .14); background: linear-gradient(#fffdf6, #f1ead8); box-shadow: 0 calc(var(--w) * .09) 0 #cdc3a5, 0 2px 4px #0006, inset 0 0 0 1px #e6dfca; color: #1b2a33; line-height: 1; user-select: none; vertical-align: middle; }
-.mj-tile i, .mj-tile em { font-style: normal; font-weight: 800; }
-.mj-tile i { font-size: calc(var(--w) * .5); color: #1f5fa6; }
-.mj-tile em { font-size: calc(var(--w) * .4); margin-top: calc(var(--w) * .04); }
-.t-wan em { color: #c0392b; }
-.t-tiao em { color: #1e8449; }
-.t-tong em { color: #c0392b; }
-.t-honor i { font-size: calc(var(--w) * .62); color: #1d1d1d; }
-.t-h31 i { color: #d0202a; }
-.t-h32 i { color: #1e8449; }
-.t-bai i { width: 54%; height: 64%; border: 2px solid #2a5db0; border-radius: 2px; box-shadow: inset 0 0 0 2px #fffdf6, inset 0 0 0 3px #2a5db0; }
+.mj-tile svg { width: 100%; height: 100%; display: block; pointer-events: none; }
 .mj-tile.mini { --w: clamp(10px, 3.4cqh, 30px); }
 .mj-tile.pool { --w: clamp(12px, 5.4cqh, 46px); }
 .mj-tile.pool.last { box-shadow: 0 calc(var(--w) * .09) 0 #cdc3a5, 0 0 0 2px #ffd174, 0 2px 6px #0008; transform: translateY(-1px); }

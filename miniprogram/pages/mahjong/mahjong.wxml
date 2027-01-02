@@ -1,8 +1,9 @@
+<!-- 牌面：传统图案的图片（faces[t]，页面数据里一次给齐）盖在数字上；图片加载不了时露出数字牌面兜底 -->
 <template name="mj-tile">
-  <view class="mj-tile {{cls}}"><text class="num">{{num}}</text><text wx:if="{{unit}}" class="unit">{{unit}}</text></view>
+  <view class="mj-tile {{cls}}"><text class="num">{{num}}</text><text wx:if="{{unit}}" class="unit">{{unit}}</text><image wx:if="{{faces[t]}}" class="face" src="{{faces[t]}}" mode="aspectFit" aria-hidden="true" /></view>
 </template>
 <template name="mj-meld">
-  <view class="meld-box"><view class="meld {{rotated ? 'meld--rot' : ''}}" aria-label="{{aria}}"><block wx:for="{{tiles}}" wx:for-item="tv" wx:key="index"><template is="mj-tile" data="{{...tv}}" /></block></view><text wx:if="{{!rotated}}" class="meld-kind">{{label}}</text></view>
+  <view class="meld-box"><view class="meld {{rotated ? 'meld--rot' : ''}}" aria-label="{{aria}}"><block wx:for="{{tiles}}" wx:for-item="tv" wx:key="index"><template is="mj-tile" data="{{...tv, faces: faces}}" /></block></view><text wx:if="{{!rotated}}" class="meld-kind">{{label}}</text></view>
 </template>
 <template name="mj-plate">
   <view class="plate {{active ? 'active' : ''}} {{won ? 'winner' : ''}}">
@@ -16,7 +17,7 @@
 </template>
 <template name="mj-backs">
   <view class="backs {{vertical ? 'backs--vertical' : ''}}" aria-hidden="true">
-    <block wx:if="{{backs}}"><block wx:for="{{backs}}" wx:for-item="tv" wx:key="index"><template is="mj-tile" data="{{...tv}}" /></block></block>
+    <block wx:if="{{backs}}"><block wx:for="{{backs}}" wx:for-item="tv" wx:key="index"><template is="mj-tile" data="{{...tv, faces: faces}}" /></block></block>
     <block wx:else><view wx:for="{{backCount}}" wx:key="*this" class="back"></view></block>
   </view>
 </template>
@@ -27,35 +28,35 @@
     <view class="corner corner--tl"><text class="label">牌桌记录</text><view class="log"><view wx:for="{{log}}" wx:key="index" class="log-item">{{item}}</view></view></view>
     <view class="seat seat--top">
       <template is="mj-plate" data="{{...top}}" />
-      <view class="melds"><block wx:for="{{top.melds}}" wx:for-item="m" wx:key="index"><template is="mj-meld" data="{{...m}}" /></block></view>
-      <template is="mj-backs" data="{{...top}}" />
+      <view class="melds"><block wx:for="{{top.melds}}" wx:for-item="m" wx:key="index"><template is="mj-meld" data="{{...m, faces: faces}}" /></block></view>
+      <template is="mj-backs" data="{{...top, faces: faces}}" />
     </view>
     <view class="corner corner--tr"><text class="label">{{corner.title}}</text><text class="note">{{corner.body}}</text></view>
     <view class="seat seat--side seat--left">
       <template is="mj-plate" data="{{...left}}" />
-      <view class="rack"><template is="mj-backs" data="{{...left}}" /><view class="melds melds--rot"><block wx:for="{{left.melds}}" wx:for-item="m" wx:key="index"><template is="mj-meld" data="{{...m}}" /></block></view></view>
+      <view class="rack"><template is="mj-backs" data="{{...left, faces: faces}}" /><view class="melds melds--rot"><block wx:for="{{left.melds}}" wx:for-item="m" wx:key="index"><template is="mj-meld" data="{{...m, faces: faces}}" /></block></view></view>
     </view>
     <view class="pools">
-      <view class="pool pool-top {{dense[2] ? 'dense' : ''}}" aria-label="对家牌河"><block wx:for="{{pools[2]}}" wx:for-item="tv" wx:key="index"><template is="mj-tile" data="{{...tv}}" /></block></view>
-      <view class="pool pool-left" aria-label="上家牌河"><block wx:for="{{pools[3]}}" wx:for-item="tv" wx:key="index"><template is="mj-tile" data="{{...tv}}" /></block></view>
+      <view class="pool pool-top {{dense[2] ? 'dense' : ''}}" aria-label="对家牌河"><block wx:for="{{pools[2]}}" wx:for-item="tv" wx:key="index"><template is="mj-tile" data="{{...tv, faces: faces}}" /></block></view>
+      <view class="pool pool-left" aria-label="上家牌河"><block wx:for="{{pools[3]}}" wx:for-item="tv" wx:key="index"><template is="mj-tile" data="{{...tv, faces: faces}}" /></block></view>
       <view class="middle"><text class="round">{{round}}</text><text class="wall">{{wall}}</text><text class="status" aria-live="polite">{{status}}</text></view>
-      <view class="pool pool-right" aria-label="下家牌河"><block wx:for="{{pools[1]}}" wx:for-item="tv" wx:key="index"><template is="mj-tile" data="{{...tv}}" /></block></view>
-      <view class="pool pool-bottom {{dense[0] ? 'dense' : ''}}" aria-label="我的牌河"><block wx:for="{{pools[0]}}" wx:for-item="tv" wx:key="index"><template is="mj-tile" data="{{...tv}}" /></block></view>
+      <view class="pool pool-right" aria-label="下家牌河"><block wx:for="{{pools[1]}}" wx:for-item="tv" wx:key="index"><template is="mj-tile" data="{{...tv, faces: faces}}" /></block></view>
+      <view class="pool pool-bottom {{dense[0] ? 'dense' : ''}}" aria-label="我的牌河"><block wx:for="{{pools[0]}}" wx:for-item="tv" wx:key="index"><template is="mj-tile" data="{{...tv, faces: faces}}" /></block></view>
     </view>
     <view class="seat seat--side seat--right">
       <template is="mj-plate" data="{{...right}}" />
-      <view class="rack"><template is="mj-backs" data="{{...right}}" /><view class="melds melds--rot"><block wx:for="{{right.melds}}" wx:for-item="m" wx:key="index"><template is="mj-meld" data="{{...m}}" /></block></view></view>
+      <view class="rack"><template is="mj-backs" data="{{...right, faces: faces}}" /><view class="melds melds--rot"><block wx:for="{{right.melds}}" wx:for-item="m" wx:key="index"><template is="mj-meld" data="{{...m, faces: faces}}" /></block></view></view>
     </view>
   </view>
   <view class="bottom">
     <view class="seat seat--me"><template is="mj-plate" data="{{...me}}" /></view>
-    <view class="melds" aria-label="我的副露"><block wx:for="{{melds}}" wx:for-item="m" wx:key="index"><template is="mj-meld" data="{{...m}}" /></block></view>
+    <view class="melds" aria-label="我的副露"><block wx:for="{{melds}}" wx:for-item="m" wx:key="index"><template is="mj-meld" data="{{...m, faces: faces}}" /></block></view>
     <view class="hand" style="{{handStyle}}" aria-label="我的手牌">
-      <block wx:for="{{hand}}" wx:for-item="tv" wx:key="index"><view class="mj-tile {{tv.cls}}" data-index="{{index}}" bindtap="onTileTap" aria-label="{{tv.label}}"><text class="num">{{tv.num}}</text><text wx:if="{{tv.unit}}" class="unit">{{tv.unit}}</text></view></block>
+      <block wx:for="{{hand}}" wx:for-item="tv" wx:key="index"><view class="mj-tile {{tv.cls}}" data-index="{{index}}" bindtap="onTileTap" aria-label="{{tv.label}}"><text class="num">{{tv.num}}</text><text wx:if="{{tv.unit}}" class="unit">{{tv.unit}}</text><image wx:if="{{faces[tv.t]}}" class="face" src="{{faces[tv.t]}}" mode="aspectFit" aria-hidden="true" /></view></block>
     </view>
     <view class="actions">
       <view wx:if="{{chooser}}" class="chooser">
-        <view wx:for="{{chooser.options}}" wx:key="index" data-index="{{index}}" class="option" bindtap="onChooserOption"><block wx:for="{{item.tiles}}" wx:for-item="tv" wx:key="index"><template is="mj-tile" data="{{...tv}}" /></block></view>
+        <view wx:for="{{chooser.options}}" wx:key="index" data-index="{{index}}" class="option" bindtap="onChooserOption"><block wx:for="{{item.tiles}}" wx:for-item="tv" wx:key="index"><template is="mj-tile" data="{{...tv, faces: faces}}" /></block></view>
         <view class="option option-text" bindtap="onChooserCancel">取消</view>
       </view>
       <view class="buttons">

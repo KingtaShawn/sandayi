@@ -5,8 +5,27 @@ const KEY = "mahjong:table:v1";
 const NUMERALS = "一二三四五六七八九", HONORS = "东南西北中发";
 // 四方入座：我在下、下家（杀血佬）在右、对家（慢而稳）在上、上家（马老五）在左
 const THINK = { draw: 500, discard: 900, claim: 500 };
+// 牌面：引擎 face(t) 的传统图案转成 base64 图片（小程序不能内联 SVG），34 张放在页面数据里给一次，模板按 faces[t] 取；
+// 图片盖在数字上，图片加载不了时露出的还是数字牌面
+function base64Utf8(str) {
+  const bytes = [];
+  for (let i = 0; i < str.length; i++) {
+    const c = str.charCodeAt(i);
+    if (c < 0x80) bytes.push(c);
+    else if (c < 0x800) bytes.push(0xc0 | (c >> 6), 0x80 | (c & 63));
+    else bytes.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+  }
+  const table = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  let out = "";
+  for (let i = 0; i < bytes.length; i += 3) {
+    const n = (bytes[i] << 16) | ((bytes[i + 1] || 0) << 8) | (bytes[i + 2] || 0);
+    out += table[(n >> 18) & 63] + table[(n >> 12) & 63] + (i + 1 < bytes.length ? table[(n >> 6) & 63] : "=") + (i + 2 < bytes.length ? table[n & 63] : "=");
+  }
+  return out;
+}
+const FACES = Array.from({ length: 34 }, (_, t) => "data:image/svg+xml;base64," + base64Utf8(E.face(t, "#f7f2e3")));
 const RULES = "休闲麻将：136 张牌、无花牌，4 人（你 + 杀血佬、慢而稳、马老五）。\n摸牌后可以自摸、杠或打出一张；别人打出的牌可以胡、杠、碰，下家还可以吃；优先级 胡 > 杠 > 碰 > 吃。\n胡牌 = 4 组面子（顺子 / 刻子 / 杠）+ 1 对将，或者七对、十三幺。\n番型：平胡 1、碰碰胡 2、七对 3、混一色 3、清一色 6、十三幺 6、字一色 6；自摸 +1、门清 +1、每杠 +1，封顶 8 番。\n算分：分值 = 番数 × 10。点炮由放炮者付两份；自摸三家各付一份。\n庄家胡牌或流局连庄，否则下家坐庄。累计分保存在本机，重新开桌清零。";
-function tileView(t, extra) {
+function tileView(t, extra) { // 数字留着给图片兜底
   const cls = t < 27 ? "t-" + ["wan", "tiao", "tong"][E.suit(t)] : t === 33 ? "t-bai" : "t-honor t-h" + t;
   return { t, label: E.label(t), num: t < 27 ? NUMERALS[E.rank(t) - 1] : t === 33 ? "" : HONORS[t - 27], unit: t < 27 ? "万条筒"[E.suit(t)] : "", cls: cls + (extra ? " " + extra : "") };
 }
@@ -17,6 +36,7 @@ function meldView(m) {
 
 Page({
   data: {
+    faces: FACES,
     me: null, left: null, top: null, right: null, pools: [[], [], [], []], dense: [false, false, false, false], melds: [], hand: [], chooser: null,
     round: "", wall: "", status: "", error: "", log: [], corner: { title: "小提示", body: "点牌抬起，再点「打出」或再点一次这张牌" }, handStyle: "--hand-w:7.2vh",
     btn: { myTurn: false, discardHidden: true, discardDisabled: true, zimoHidden: true, zimoDisabled: true, kongHidden: true, kongDisabled: true, huHidden: true, huDisabled: true, pongHidden: true, pongDisabled: true, chiHidden: true, chiDisabled: true, passHidden: true, nextHidden: true, nextDisabled: true },

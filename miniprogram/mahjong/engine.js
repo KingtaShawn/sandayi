@@ -15,6 +15,66 @@
   function label(t) {
     return t < 27 ? NUMERALS[t % 9] + SUIT_NAMES[Math.floor(t / 9)] : HONORS[t - 27];
   }
+  // 牌面：传统麻将图案的 SVG（万子写「一～九 / 萬」，筒子同心圆，索子竹节、一条是鸟，风牌「東南西北」，中红、發绿、白板蓝框）。
+  // H5 内联在骨牌里；小程序转成图片盖在数字上。传 bg 画不透明底色，不传则透明。不用 defs / id：同一页会内联几十张。
+  const FACE_WINDS = ["東", "南", "西", "北"];
+  const FACE_BLUE = "#1f5fa6", FACE_GREEN = "#2e8b57", FACE_DEEP = "#1d6b41", FACE_RED = "#c0392b", FACE_INK = "#1d1d1d", FACE_CREAM = "#fbf7ec";
+  const FACE_FONT = "'Songti SC','STSong','SimSun','Noto Serif CJK SC','Source Han Serif SC',serif";
+  const faceText = (ch, y, size, color) => `<text x="50" y="${y}" text-anchor="middle" font-family="${FACE_FONT}" font-weight="700" font-size="${size}" fill="${color}">${ch}</text>`;
+  // 一枚筒：外圈 + 白环 + 内芯
+  const faceDot = (x, y, r, ring, core) => `<circle cx="${x}" cy="${y}" r="${r}" fill="${ring}"/><circle cx="${x}" cy="${y}" r="${r * .68}" fill="${FACE_CREAM}"/><circle cx="${x}" cy="${y}" r="${r * .44}" fill="${core}"/>`;
+  // 一节竹：中间一道节、左侧一道高光
+  const faceStick = (x, y, h, color) => `<rect x="${x - 4.5}" y="${y}" width="9" height="${h}" rx="4.5" fill="${color}"/><rect x="${x - 1.6}" y="${(y + h / 2 - 1.3).toFixed(1)}" width="3.2" height="2.6" rx="1.3" fill="${FACE_CREAM}"/><rect x="${x - 2.5}" y="${y + 3}" width="1.8" height="${(h * .38).toFixed(1)}" rx=".9" fill="#fff" fill-opacity=".4"/>`;
+  const FACE_DOTS = {
+    2: [[50, 40], [50, 92]], 3: [[32, 30], [50, 66], [68, 102]], 4: [[32, 42], [68, 42], [32, 90], [68, 90]],
+    5: [[30, 36], [70, 36], [50, 66], [30, 96], [70, 96]], 6: [[34, 30], [66, 30], [34, 66], [66, 66], [34, 102], [66, 102]],
+    7: [[30, 34], [50, 26], [70, 34], [34, 76], [66, 76], [34, 108], [66, 108]],
+    8: [[21, 44], [40.3, 44], [59.7, 44], [79, 44], [21, 90], [40.3, 90], [59.7, 90], [79, 90]],
+    9: [[30, 30], [50, 30], [70, 30], [30, 66], [50, 66], [70, 66], [30, 102], [50, 102], [70, 102]],
+  };
+  const FACE_DOT_R = { 2: 15, 3: 13, 4: 15, 5: 12.5, 6: 13, 7: 11, 8: 9.5, 9: 12 };
+  const FACE_STICKS = {
+    2: [[36, 25, 82, FACE_GREEN], [64, 25, 82, FACE_BLUE]], 3: [[26, 24, 84, FACE_BLUE], [50, 24, 84, FACE_GREEN], [74, 24, 84, FACE_RED]],
+    4: [[36, 24, 38, FACE_GREEN], [64, 24, 38, FACE_RED], [36, 70, 38, FACE_BLUE], [64, 70, 38, FACE_GREEN]],
+    5: [[28, 20, 40, FACE_GREEN], [72, 20, 40, FACE_BLUE], [50, 26, 80, FACE_RED], [28, 70, 40, FACE_BLUE], [72, 70, 40, FACE_RED]],
+    6: [[26, 22, 38, FACE_GREEN], [50, 22, 38, FACE_GREEN], [74, 22, 38, FACE_BLUE], [26, 70, 38, FACE_RED], [50, 70, 38, FACE_BLUE], [74, 70, 38, FACE_RED]],
+    7: [[50, 14, 34, FACE_RED], [26, 54, 32, FACE_GREEN], [50, 54, 32, FACE_GREEN], [74, 54, 32, FACE_BLUE], [26, 88, 32, FACE_RED], [50, 88, 32, FACE_BLUE], [74, 88, 32, FACE_RED]],
+    8: [[20, 22, 38, FACE_BLUE], [40, 22, 38, FACE_GREEN], [60, 22, 38, FACE_GREEN], [80, 22, 38, FACE_BLUE], [20, 70, 38, FACE_GREEN], [40, 70, 38, FACE_RED], [60, 70, 38, FACE_RED], [80, 70, 38, FACE_GREEN]],
+    9: [[26, 12, 32, FACE_GREEN], [50, 12, 32, FACE_BLUE], [74, 12, 32, FACE_RED], [26, 50, 32, FACE_BLUE], [50, 50, 32, FACE_RED], [74, 50, 32, FACE_GREEN], [26, 88, 32, FACE_RED], [50, 88, 32, FACE_GREEN], [74, 88, 32, FACE_BLUE]],
+  };
+  function faceDots(n) {
+    if (n === 1) { // 一筒：多层同心圆，红环上一圈白点
+      let out = `<circle cx="50" cy="66" r="36" fill="${FACE_DEEP}"/><circle cx="50" cy="66" r="30" fill="${FACE_CREAM}"/><circle cx="50" cy="66" r="26" fill="${FACE_RED}"/><circle cx="50" cy="66" r="15" fill="${FACE_CREAM}"/><circle cx="50" cy="66" r="11" fill="${FACE_BLUE}"/><circle cx="50" cy="66" r="4" fill="${FACE_RED}"/>`;
+      for (let a = 0; a < 8; a++) out += `<circle cx="${(50 + 20.5 * Math.cos((a * Math.PI) / 4)).toFixed(1)}" cy="${(66 + 20.5 * Math.sin((a * Math.PI) / 4)).toFixed(1)}" r="2.4" fill="${FACE_CREAM}"/>`;
+      return out;
+    }
+    const palette = [[FACE_BLUE, FACE_RED], [FACE_GREEN, FACE_BLUE], [FACE_RED, FACE_GREEN]];
+    return FACE_DOTS[n].map(([x, y], k) => faceDot(x, y, n === 7 && k > 2 ? 12 : FACE_DOT_R[n], ...palette[k % 3])).join("");
+  }
+  function faceBamboo(n) {
+    if (n === 1) {
+      // 一条：栖在竹上的小鸟（冠、嘴、眼、翅膀、三根尾羽）
+      return `<rect x="22" y="105" width="56" height="7" rx="3.5" fill="${FACE_GREEN}"/><rect x="46" y="104" width="3.2" height="9" rx="1.6" fill="${FACE_CREAM}"/>` +
+        `<path d="M44 68C30 72 18 86 14 104" stroke="${FACE_BLUE}" stroke-width="6" fill="none" stroke-linecap="round"/><path d="M45 73C35 81 27 93 25 108" stroke="${FACE_RED}" stroke-width="6" fill="none" stroke-linecap="round"/><path d="M47 77C41 87 37 97 35 110" stroke="${FACE_GREEN}" stroke-width="6" fill="none" stroke-linecap="round"/>` +
+        `<path d="M53 83L51 105M60 83L60 105" stroke="${FACE_INK}" stroke-width="2.2" fill="none" stroke-linecap="round"/>` +
+        `<ellipse cx="55" cy="69" rx="21" ry="15" fill="${FACE_GREEN}" transform="rotate(-16 55 69)"/><ellipse cx="51" cy="70" rx="12" ry="7.5" fill="${FACE_DEEP}" transform="rotate(-16 51 70)"/>` +
+        `<circle cx="73" cy="48" r="12" fill="${FACE_RED}"/><path d="M70 37C66 30 70 26 73 31C75 34 74 37 73 38Z" fill="${FACE_RED}"/><path d="M84 45L95 49L84 53Z" fill="#e2a93b"/>` +
+        `<circle cx="75" cy="45" r="3.2" fill="${FACE_CREAM}"/><circle cx="76" cy="45" r="1.5" fill="${FACE_INK}"/>`;
+    }
+    return FACE_STICKS[n].map((s) => faceStick(...s)).join("");
+  }
+  function face(t, bg) {
+    if (!Number.isInteger(t) || t < 0 || t >= TYPES) throw Error("没有这种牌");
+    let body;
+    if (t < 9) body = faceText(NUMERALS[t], 54, 44, FACE_BLUE) + faceText("萬", 112, 46, FACE_RED);
+    else if (t < 18) body = faceBamboo(t - 8);
+    else if (t < 27) body = faceDots(t - 17);
+    else if (t < 31) body = faceText(FACE_WINDS[t - 27], 88, 64, FACE_INK);
+    else if (t === 31) body = faceText("中", 88, 64, FACE_RED);
+    else if (t === 32) body = faceText("發", 88, 64, FACE_GREEN);
+    else body = `<rect x="18" y="30" width="64" height="72" rx="5" fill="none" stroke="${FACE_BLUE}" stroke-width="3.5"/><rect x="26" y="38" width="48" height="56" rx="2" fill="none" stroke="${FACE_BLUE}" stroke-width="1.8"/>`;
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 132" width="100" height="132">` + (bg ? `<rect width="100" height="132" fill="${bg}"/>` : "") + body + "</svg>";
+  }
   const next = (i) => (i + 1) % SEATS;
   function counts(tiles) {
     const c = new Array(TYPES).fill(0);
@@ -600,7 +660,7 @@
   const api = {
     NAMES, STYLES, WINDS, BASE, FAN_CAP, SEATS,
     create, start, draw, legal, discard, resolve, apply, step, settle,
-    observation, decide, label, suit, rank, isHonor, counts, isWin, shanten, score, handGroups,
+    observation, decide, label, suit, rank, isHonor, counts, isWin, shanten, score, handGroups, face,
     wallLeft, seatWind, windLabel, chiOptions, kongOptions,
   };
   if (typeof module !== "undefined") module.exports = api;

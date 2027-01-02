@@ -436,6 +436,8 @@ test('H5 麻将：大厅入口、四方入座的面板、开局 14 张、点牌�
   try {
     p.click('btn-enter-mahjong'); assert.equal(p.$('view-mahjong').hidden, false);
     assert.equal(p.$('mahjong-hand').querySelectorAll('.mj-tile').length, 14, '你坐庄先摸 14 张');
+    assert.equal(p.$('mahjong-hand').querySelectorAll('.mj-tile > svg').length, 14, '牌面是传统图案的 SVG');
+    assert.equal(p.$('mahjong-hand').querySelectorAll('.mj-tile i, .mj-tile em').length, 0, '不再是「数字 + 万条筒」');
     // 四方入座：上家马老五在左、对家慢而稳在上、下家杀血佬在右，我的名牌在手牌旁
     const seatName = (i) => p.$('mahjong-seat-' + i).querySelector('.mj-seat-name').textContent.replace(/[东南西北庄]/g, '');
     assert.deepEqual([3, 2, 1, 0].map(seatName), ['马老五', '慢而稳', '杀血佬', '你']);

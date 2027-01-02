@@ -2,27 +2,19 @@
 // 中国麻将 H5 页面：复用 window.Mahjong 引擎（镜像自 miniprogram/mahjong/engine.js）。
 window.createMahjongUI = function ({ navigate, storage }) {
   const E = window.Mahjong, $ = (id) => document.getElementById("mahjong-" + id);
-  const KEY = "mahjong:table:v1", NUMERALS = "一二三四五六七八九", HONORS = "东南西北中发";
+  const KEY = "mahjong:table:v1";
   // 四方入座：我在下、下家（杀血佬）在右、对家（慢而稳）在上、上家（马老五）在左
   const THINK = { draw: 500, discard: 900, claim: 500 };
   const RULES = "休闲麻将：136 张牌、无花牌，4 人（你 + 杀血佬、慢而稳、马老五）。\n摸牌后可以自摸、杠或打出一张；别人打出的牌可以胡、杠、碰，下家还可以吃；优先级 胡 > 杠 > 碰 > 吃。\n胡牌 = 4 组面子（顺子 / 刻子 / 杠）+ 1 对将，或者七对、十三幺。\n番型：平胡 1、碰碰胡 2、七对 3、混一色 3、清一色 6、十三幺 6、字一色 6；自摸 +1、门清 +1、每杠 +1，封顶 8 番。\n算分：分值 = 番数 × 10。点炮由放炮者付两份；自摸三家各付一份。\n庄家胡牌或流局连庄，否则下家坐庄。累计分保存在本机，重新开桌清零。";
   let s = E.create(), timer = null, visible = false, selected = null, shown = [], chooser = null, dialogAction = null, dialogFocus = null, settledHand = 0;
 
   function el(tag, cls) { const d = document.createElement(tag); if (cls) d.className = cls; return d; }
+  // 牌面：引擎 face(t) 画的传统麻将图案，内联 SVG
   function tileEl(t, cls, index) {
-    const d = el("span", "mj-tile " + (t < 27 ? ["t-wan", "t-tiao", "t-tong"][E.suit(t)] : t === 33 ? "t-bai" : "t-honor t-h" + t) + (cls ? " " + cls : ""));
+    const d = el("span", "mj-tile" + (cls ? " " + cls : ""));
     d.setAttribute("aria-label", E.label(t));
     if (index !== undefined) d.dataset.index = index;
-    if (t < 27) {
-      d.innerHTML = "<i></i><em></em>";
-      d.firstChild.textContent = NUMERALS[E.rank(t) - 1];
-      d.lastChild.textContent = "万条筒"[E.suit(t)];
-    } else if (t !== 33) {
-      d.innerHTML = "<i></i>";
-      d.firstChild.textContent = HONORS[t - 27];
-    } else {
-      d.innerHTML = "<i></i>"; // 白板：空框
-    }
+    d.innerHTML = E.face(t);
     return d;
   }
   function meldEl(m, rotated) {
