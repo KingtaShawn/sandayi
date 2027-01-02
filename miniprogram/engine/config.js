@@ -83,6 +83,9 @@ const DEFAULT_CONFIG = {
   sanDaYiNoBidAction: 'redeal',      // 全员不叫（重发，首报者轮到原首报者下家；force_lowest=首位强制打最低分）
   sanDaYiPeekBottomMaxBid: -1,       // 成交分 ≤ 此值时闲家可看底牌（-1=不公开；本玩法不适用看底规则）
   sanDaYiEightThrow: true,           // 八张同点甩牌：握有同一点数全部 8 张可整甩，唯有更大的八张同点能压（主牌对子也不行）
+  // 八张同点甩牌的跟法：by_suit=按门对应（领出的每个门有对出对、没对出该门单张，缺门随便垫）；
+  // total=按全手对子合计跟 min(4, 对数) 对。2027-01-02 之前的录像没存这一项，按 total 回放
+  sanDaYiEightThrowFollow: 'by_suit',
 
   // —— 体验 ——
   aiPaceSeconds: [0.8, 1.5]          // R23 AI 出牌节奏区间（秒）
@@ -100,7 +103,8 @@ const PARAM_RANGES = {
   noBidFallback: ['flip_bottom', 'redeal'],
   levelUpTable: ['standard', 'custom'],
   roundGoal: ['first_pass_A', 'loop'],
-  sanDaYiNoBidAction: ['redeal', 'force_lowest']
+  sanDaYiNoBidAction: ['redeal', 'force_lowest'],
+  sanDaYiEightThrowFollow: ['by_suit', 'total']
 };
 
 /**

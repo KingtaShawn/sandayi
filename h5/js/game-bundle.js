@@ -803,6 +803,9 @@ const DEFAULT_CONFIG = {
   sanDaYiNoBidAction: 'redeal',      // 全员不叫（重发，首报者轮到原首报者下家；force_lowest=首位强制打最低分）
   sanDaYiPeekBottomMaxBid: -1,       // 成交分 ≤ 此值时闲家可看底牌（-1=不公开；本玩法不适用看底规则）
   sanDaYiEightThrow: true,           // 八张同点甩牌：握有同一点数全部 8 张可整甩，唯有更大的八张同点能压（主牌对子也不行）
+  // 八张同点甩牌的跟法：by_suit=按门对应（领出的每个门有对出对、没对出该门单张，缺门随便垫）；
+  // total=按全手对子合计跟 min(4, 对数) 对。2027-01-02 之前的录像没存这一项，按 total 回放
+  sanDaYiEightThrowFollow: 'by_suit',
 
   // —— 体验 ——
   aiPaceSeconds: [0.8, 1.5]          // R23 AI 出牌节奏区间（秒）
@@ -820,7 +823,8 @@ const PARAM_RANGES = {
   noBidFallback: ['flip_bottom', 'redeal'],
   levelUpTable: ['standard', 'custom'],
   roundGoal: ['first_pass_A', 'loop'],
-  sanDaYiNoBidAction: ['redeal', 'force_lowest']
+  sanDaYiNoBidAction: ['redeal', 'force_lowest'],
+  sanDaYiEightThrowFollow: ['by_suit', 'total']
 };
 
 /**
@@ -1131,6 +1135,7 @@ __def("engine/follow", function (exports, __require, module) {
  *        其余张自由；无对则该域任意 n 张。
  *   3. 无领出域（缺门）：任意 n 张（垫牌或将吃）；
  *      将吃争胜需结构对应（对→主对 / k对拖→主k对拖 / 甩→全压），不对应视为垫牌（合法但不争胜）。
+ *   4. 八张同点甩牌跨门：每个门各按 2 跟（有对出对、没对出该门单张，缺门随便垫）；旧录像按全手对子合计跟。
  *
  * 返回 ValidateResult，meta: { followKind: 'full'|'partial'|'discard'|'trump', structureOk }。
  */
@@ -1138,17 +1143,26 @@ __def("engine/follow", function (exports, __require, module) {
 'use strict';
 
 const { parseCombo, domainOf, decomposeDomain, isPair } = __require('engine/combo');
+const { SUIT_SYMBOLS } = __require('engine/card');
 const { result } = __require('engine/errors');
 
 /**
- * 全手（跨门）对子总数：八张同点甩牌领出时无花色门可跟，
- * 「有对必逐对跟」按全手合计折算（拖拉机按其所含对数计）。
- * @param {Array<object>} cards_
+ * 领出的牌按门数张数：八张同点甩牌跨门，跟牌按门对应时要知道每个门跟几张。
+ * @param {object} leadCombo
  * @param {object} trumpInfo
- * @param {object} cfg
- * @returns {number}
+ * @returns {Map<string, number>} 域 → 张数
  */
-function countAllPairs(cards_, trumpInfo, cfg) {
+function leadDomainCounts(leadCombo, trumpInfo) {
+  const counts = new Map();
+  leadCombo.cards.forEach((c) => {
+    const d = domainOf(c, trumpInfo);
+    counts.set(d, (counts.get(d) || 0) + 1);
+  });
+  return counts;
+}
+
+/** 一组牌里的对子数（跨门时按门拆开数） */
+function pairCount(cards_, trumpInfo, cfg) {
   const byDomain = new Map();
   (cards_ || []).forEach((c) => {
     const d = domainOf(c, trumpInfo);
@@ -1162,6 +1176,20 @@ function countAllPairs(cards_, trumpInfo, cfg) {
     });
   });
   return pairs;
+}
+
+const domainName = (d) => (d === 'TRUMP' ? '主牌' : `${SUIT_SYMBOLS[d]}门`);
+
+/**
+ * 全手（跨门）对子总数：八张同点甩牌领出时无花色门可跟，
+ * 「有对必逐对跟」按全手合计折算（拖拉机按其所含对数计）。
+ * @param {Array<object>} cards_
+ * @param {object} trumpInfo
+ * @param {object} cfg
+ * @returns {number}
+ */
+function countAllPairs(cards_, trumpInfo, cfg) {
+  return pairCount(cards_, trumpInfo, cfg);
 }
 
 /**
@@ -1305,6 +1333,38 @@ function isEffectiveTrumpFollow(leadCombo, playedCards, trumpInfo, cfg) {
 }
 
 /**
+ * 八张同点甩牌按门跟（sanDaYiEightThrowFollow='by_suit'）：领出的 8 张按门拆开（副点八张 = 三门副牌各一对
+ * 加主门一对，级牌八张 = 主门 4 对），每一门照甩牌跟牌规则——有这门必须跟这门、有对必出对；跟够了以后
+ * 缺的门、少的张数随便垫。跟出更大的八张同点（反压）不受此限。
+ * 用户 2027-01-02：「应该是需要出对应的门的对子，没有对子就出对应门的单张」。
+ * @param {object} leadCombo 领出组合（type='eight'）
+ * @param {Array<object>} playedCards 跟牌者打出的 n 张
+ * @param {Array<object>} hand 跟牌者打牌前手牌
+ * @param {object} trumpInfo
+ * @param {object} cfg
+ * @returns {{ok: boolean, reason?: string}}
+ */
+function checkEightFollowBySuit(leadCombo, playedCards, hand, trumpInfo, cfg) {
+  const mine = parseCombo(playedCards, trumpInfo, cfg);
+  if (mine && mine.type === 'eight' && mine.strength > leadCombo.strength) return { ok: true };
+  for (const [domain, need] of leadDomainCounts(leadCombo, trumpInfo)) {
+    const available = domainCards(hand, domain, trumpInfo);
+    if (!available.length) continue; // 缺门：随便垫
+    const played = playedCards.filter((c) => domainOf(c, trumpInfo) === domain);
+    if (played.length < Math.min(need, available.length)) {
+      return { ok: false, reason: `跟八张同点要按门跟：有${domainName(domain)}必须跟${domainName(domain)}` };
+    }
+    if (!cfg.mustFollowPairAsPair || available.length <= need) continue; // 该门全出即尽
+    const required = Math.min(pairCount(leadCombo.cards.filter((c) => domainOf(c, trumpInfo) === domain), trumpInfo, cfg),
+      pairCount(available, trumpInfo, cfg));
+    if (pairCount(played, trumpInfo, cfg) < required) {
+      return { ok: false, reason: `跟八张同点有对必出对：${domainName(domain)}有对要出${domainName(domain)}的对子` };
+    }
+  }
+  return { ok: true };
+}
+
+/**
  * 跟牌总校验。
  * @param {object} state GameState
  * @param {number} playerIdx
@@ -1320,11 +1380,17 @@ function validateFollow(state, playerIdx, cards_, cfg) {
   if (cards_.length !== n) {
     return result(false, `跟牌张数须为 ${n} 张`, 'E106');
   }
-  // 八张同点甩牌领出：领出者握有该点全部 8 张，别家无门可跟 →
-  // 任意 8 张合法，但「有对必逐对跟」跨门延伸：领出 4 对、全手 m 对须跟 min(4,m) 对
+  // 八张同点甩牌领出：领出者握有该点全部 8 张，别家无门可跟 → 任意 8 张合法，但跟法看 sanDaYiEightThrowFollow：
+  //   by_suit：按门对应——每个门有对出对、没对出该门单张（checkEightFollowBySuit）；
+  //   total（旧录像没存这一项）：「有对必逐对跟」跨门延伸——领出 4 对、全手 m 对须跟 min(4,m) 对
   if (leadCombo.type === 'eight') {
     if (hand.length <= n) {
       return result(true, null, null, { followKind: 'full' }); // 剩牌整手出（防御）
+    }
+    if (cfg.sanDaYiEightThrowFollow === 'by_suit') {
+      const bySuit = checkEightFollowBySuit(leadCombo, cards_, hand, state.trumpInfo, cfg);
+      if (!bySuit.ok) return result(false, bySuit.reason, 'E103');
+      return result(true, null, null, { followKind: 'discard', isEffectiveTrump: false });
     }
     if (cfg.mustFollowPairAsPair) {
       const required = Math.min(4, countAllPairs(hand, state.trumpInfo, cfg));
@@ -1363,7 +1429,9 @@ module.exports = {
   domainCards,
   handUnits,
   countAllPairs,
+  leadDomainCounts,
   checkFollowStructure,
+  checkEightFollowBySuit,
   isEffectiveTrumpFollow,
   validateFollow
 };
@@ -2122,7 +2190,7 @@ __def("engine/validate", function (exports, __require, module) {
 const { parseCombo, domainOf, decomposeDomain, isPair, pairAdjacent, pointsOf, findEightOfKind, strengthInDomain } = __require('engine/combo');
 const { cardKey, pointValue } = __require('engine/card');
 const { validateThrow } = __require('engine/throw');
-const { validateFollow } = __require('engine/follow');
+const { validateFollow, leadDomainCounts, countAllPairs: pairCount } = __require('engine/follow');
 const { result } = __require('engine/errors');
 
 /**
@@ -2364,8 +2432,10 @@ function followCandidates(state, playerIdx) {
     push(chosen);
   };
 
-  // 八张同点甩牌领出：无门可跟，任意 8 张合法但有对必逐对跟——
-  // 候选：自家更大的八甩（若握有）/ 最小对+最小单（垫）/ 对+分牌单（队友领出喂分）
+  // 八张同点甩牌领出：无门可跟，任意 8 张合法，跟法看 sanDaYiEightThrowFollow——
+  //   by_suit：每个门有对出对、没对出该门单张，缺的门、少的张数随便补（buildBySuit）
+  //   total（旧录像没存这一项）：全手对子合计跟 min(4, 对数) 对（build）
+  // 候选：自家更大的八甩（若握有）/ 最小垫 / 喂分（领出者是队友时由 scorer 选用）
   if (lead.type === 'eight') {
     if (hand.length <= n) {
       push(hand.slice());
@@ -2373,6 +2443,45 @@ function followCandidates(state, playerIdx) {
     }
     const mine = findEightOfKind(hand, ti, cfg);
     if (mine) push(mine); // 更大的八张同点 → 反压夺墩
+    // 按门对应：每个门先出必跟的（最小的一对，或最小的几张单张），缺的门、少的张数用剩下的最小散牌补，不拆对
+    const buildBySuit = (feed) => {
+      const order = (a, b) => (feed ? pointsOf([b], cfg) - pointsOf([a], cfg) : pointsOf([a], cfg) - pointsOf([b], cfg))
+        || strengthSortKey(a, ti) - strengthSortKey(b, ti);
+      const chosen = [];
+      const usedIds = new Set();
+      const take = (cards_) => cards_.forEach((c) => { chosen.push(c); usedIds.add(c.id); });
+      leadDomainCounts(lead, ti).forEach((need, domain) => {
+        const mine = hand.filter((c) => domainOf(c, ti) === domain);
+        if (!mine.length) return;
+        const units = decomposeDomain(mine, ti, cfg);
+        const pairs = units.filter((u) => u.type !== 'single');
+        const singles = units.filter((u) => u.type === 'single').map((u) => u.cards[0]);
+        const required = cfg.mustFollowPairAsPair && mine.length > need
+          ? Math.min(pairCount(lead.cards.filter((c) => domainOf(c, ti) === domain), ti, cfg), pairs.length) : 0;
+        pairs.slice().sort((a, b) => order(a.head, b.head)).slice(0, required).forEach((u) => take(u.cards));
+        singles.slice().sort(order).slice(0, Math.min(need, mine.length) - required * 2).forEach((c) => take([c]));
+      });
+      const rest = hand.filter((c) => !usedIds.has(c.id));
+      const byKey = new Map();
+      rest.forEach((c) => {
+        const k = cardKey(c);
+        if (!byKey.has(k)) byKey.set(k, []);
+        byKey.get(k).push(c);
+      });
+      const loose = [], tied = [];
+      byKey.forEach((list) => (list.length >= 2 ? tied : loose).push(list.length >= 2 ? list : list[0]));
+      loose.sort(order).forEach((c) => { if (chosen.length < n) take([c]); });
+      tied.sort((a, b) => order(a[0], b[0])).forEach((list) => {
+        if (chosen.length + 2 <= n) take(list);
+        else if (chosen.length < n) take([list[0]]);
+      });
+      if (chosen.length === n) push(chosen);
+    };
+    if (cfg.sanDaYiEightThrowFollow === 'by_suit') {
+      buildBySuit(false); // 最小垫：每门最小的一对/两张单，尽量不带分
+      buildBySuit(true);  // 喂分：分对分单优先
+      return out;
+    }
     const pairs = [];
     const byKey = new Map();
     hand.forEach((c) => {
@@ -11338,6 +11447,10 @@ module.exports = {
 
   // 八张同点甩牌：握有同一点数全部 8 张（如 8 个 6）可整甩，只有更大的八张同点能压
   sanDaYiEightThrow: true,
+
+  // 八张同点甩牌的跟法：by_suit=按门对应（领出的每个门有对出对、没对出该门单张，缺门随便垫）
+  //                  | total=按全手对子合计跟 min(4, 对数) 对（2027-01-02 之前的老规矩，老录像照这个回放）
+  sanDaYiEightThrowFollow: 'by_suit',
 
   /* ══════════ 牌与发牌 ══════════ */
 

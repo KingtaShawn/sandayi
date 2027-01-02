@@ -11,7 +11,7 @@
 const { parseCombo, domainOf, decomposeDomain, isPair, pairAdjacent, pointsOf, findEightOfKind, strengthInDomain } = require('./combo');
 const { cardKey, pointValue } = require('./card');
 const { validateThrow } = require('./throw');
-const { validateFollow } = require('./follow');
+const { validateFollow, leadDomainCounts, countAllPairs: pairCount } = require('./follow');
 const { result } = require('./errors');
 
 /**
@@ -253,8 +253,10 @@ function followCandidates(state, playerIdx) {
     push(chosen);
   };
 
-  // 八张同点甩牌领出：无门可跟，任意 8 张合法但有对必逐对跟——
-  // 候选：自家更大的八甩（若握有）/ 最小对+最小单（垫）/ 对+分牌单（队友领出喂分）
+  // 八张同点甩牌领出：无门可跟，任意 8 张合法，跟法看 sanDaYiEightThrowFollow——
+  //   by_suit：每个门有对出对、没对出该门单张，缺的门、少的张数随便补（buildBySuit）
+  //   total（旧录像没存这一项）：全手对子合计跟 min(4, 对数) 对（build）
+  // 候选：自家更大的八甩（若握有）/ 最小垫 / 喂分（领出者是队友时由 scorer 选用）
   if (lead.type === 'eight') {
     if (hand.length <= n) {
       push(hand.slice());
@@ -262,6 +264,45 @@ function followCandidates(state, playerIdx) {
     }
     const mine = findEightOfKind(hand, ti, cfg);
     if (mine) push(mine); // 更大的八张同点 → 反压夺墩
+    // 按门对应：每个门先出必跟的（最小的一对，或最小的几张单张），缺的门、少的张数用剩下的最小散牌补，不拆对
+    const buildBySuit = (feed) => {
+      const order = (a, b) => (feed ? pointsOf([b], cfg) - pointsOf([a], cfg) : pointsOf([a], cfg) - pointsOf([b], cfg))
+        || strengthSortKey(a, ti) - strengthSortKey(b, ti);
+      const chosen = [];
+      const usedIds = new Set();
+      const take = (cards_) => cards_.forEach((c) => { chosen.push(c); usedIds.add(c.id); });
+      leadDomainCounts(lead, ti).forEach((need, domain) => {
+        const mine = hand.filter((c) => domainOf(c, ti) === domain);
+        if (!mine.length) return;
+        const units = decomposeDomain(mine, ti, cfg);
+        const pairs = units.filter((u) => u.type !== 'single');
+        const singles = units.filter((u) => u.type === 'single').map((u) => u.cards[0]);
+        const required = cfg.mustFollowPairAsPair && mine.length > need
+          ? Math.min(pairCount(lead.cards.filter((c) => domainOf(c, ti) === domain), ti, cfg), pairs.length) : 0;
+        pairs.slice().sort((a, b) => order(a.head, b.head)).slice(0, required).forEach((u) => take(u.cards));
+        singles.slice().sort(order).slice(0, Math.min(need, mine.length) - required * 2).forEach((c) => take([c]));
+      });
+      const rest = hand.filter((c) => !usedIds.has(c.id));
+      const byKey = new Map();
+      rest.forEach((c) => {
+        const k = cardKey(c);
+        if (!byKey.has(k)) byKey.set(k, []);
+        byKey.get(k).push(c);
+      });
+      const loose = [], tied = [];
+      byKey.forEach((list) => (list.length >= 2 ? tied : loose).push(list.length >= 2 ? list : list[0]));
+      loose.sort(order).forEach((c) => { if (chosen.length < n) take([c]); });
+      tied.sort((a, b) => order(a[0], b[0])).forEach((list) => {
+        if (chosen.length + 2 <= n) take(list);
+        else if (chosen.length < n) take([list[0]]);
+      });
+      if (chosen.length === n) push(chosen);
+    };
+    if (cfg.sanDaYiEightThrowFollow === 'by_suit') {
+      buildBySuit(false); // 最小垫：每门最小的一对/两张单，尽量不带分
+      buildBySuit(true);  // 喂分：分对分单优先
+      return out;
+    }
     const pairs = [];
     const byKey = new Map();
     hand.forEach((c) => {
